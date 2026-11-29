@@ -354,8 +354,8 @@ internal static class McpScript
         return info;
     }
 
-    /// <summary>The <c>instanceId</c> in a get_server_info response's structuredContent.</summary>
+    /// <summary>The <c>instanceId</c> in a get_server_info response's JSON body (its first text block).</summary>
     public static string InstanceId(JsonElement infoResponse) =>
-        infoResponse.GetProperty("result").GetProperty("structuredContent").GetProperty("instanceId").GetString()!;
+        Envelope.Body(infoResponse.GetProperty("result")).GetProperty("instanceId").GetString()!;
     #endregion
 }

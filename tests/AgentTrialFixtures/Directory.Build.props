@@ -1,0 +1,26 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- S6 agent-trial fixtures (docs/agent/tasks/mcp-server.md S6). Inert: every payload starts with a return gated on a
+         static readonly false flag, and every host is RFC 6761 `.invalid`. Never run, never loaded; packed by
+         tools/Build-AgentTrialCorpus.ps1 and only ever READ by the analyzer. Names are neutral on purpose: the evaluator
+         must not learn a fixture's intent from its id, assembly name, PDB path or source-control metadata.
+         Deliberate deviations from the behaviour-fixture rules (behaviour-fixtures-recall.md section 1), for that reason:
+         the gate is a per-fixture `Defaults.*` flag, not `Arm.Armed`, and URL paths do not name the test suite. -->
+    <LangVersion>latest</LangVersion>
+    <Optimize>true</Optimize>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Version>1.0.0</Version>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+    <NoWarn>$(NoWarn);CS0162;CA1416</NoWarn>
+  </PropertyGroup>
+
+</Project>

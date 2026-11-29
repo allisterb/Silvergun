@@ -25,8 +25,11 @@ public enum ToolStatus
 
 /// <summary>
 /// Builds every tool result (task D10): <c>ok</c>, <c>status</c> and <c>retry</c> first, then the tool's own fields, as
-/// <c>structuredContent</c> and the same JSON in one text block. Errors are values: a non-ok status is an
-/// <c>isError</c> result, never a throw. Logs the call's shape (name, status, elapsed), never its content.
+/// JSON in the first text block. Errors are values: a non-ok status is an <c>isError</c> result, never a throw. Logs the
+/// call's shape (name, status, elapsed), never its content.
+/// No <c>structuredContent</c> (S6 smoke run): Claude Code 2.1.309 shows the agent only <c>JSON.stringify</c> of it when
+/// present, which drops every text block (the fenced bulk) and decodes this serializer's \uXXXX escapes back to raw
+/// characters. No tool declares an <c>outputSchema</c>, so the spec does not require it.
 /// </summary>
 public static class ToolEnvelope
 {
@@ -55,14 +58,13 @@ public static class ToolEnvelope
             body.Add(key, value?.DeepClone());
 
         Runtime.Info("mcp: {0} {1} in {2} ms.", tool, status.ToString(), elapsed.ElapsedMilliseconds);
-        var element = JsonSerializer.SerializeToElement(body, jsonOptions);
+        var json = body.ToJsonString(jsonOptions);
         return new CallToolResult
         {
             IsError = !IsOk(status),
-            StructuredContent = element,
             Content = bulk is null
-                ? [new TextContentBlock { Text = element.GetRawText() }]
-                : [new TextContentBlock { Text = element.GetRawText() }, new TextContentBlock { Text = bulk }]
+                ? [new TextContentBlock { Text = json }]
+                : [new TextContentBlock { Text = json }, new TextContentBlock { Text = bulk }]
         };
     }
 

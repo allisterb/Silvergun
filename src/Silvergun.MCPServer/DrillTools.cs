@@ -234,7 +234,7 @@ public sealed partial class DrillTools(JobManager jobs)
         var (offset, wrong) = PageCursor.Decode(cursor, query, entry.Record.AnalyzedAt);
         if (wrong is not null)
             return ToolEnvelope.Create(tool, ToolStatus.InvalidArgument, elapsed, data, message: wrong);
-        // The page's other fields (a finding kind's pass) are carried twice too, so the rows get what they leave (S2 review W2),
+        // The page's other fields (a finding kind's pass) are counted twice too (as PageBudgetChars), so the rows get what they leave (S2 review W2),
         // and never less than one row's worth.
         // Read charges each row its separator too, hence the + 1.
         var budget = Math.Max(RowWriter.MaxRowChars + 1, McpLimits.PageBudgetChars - RowFile.Chars(data) - PageFieldsChars);

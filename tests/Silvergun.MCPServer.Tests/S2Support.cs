@@ -311,7 +311,8 @@ public sealed class DrillFixture : IAsyncLifetime
 internal static class Drill
 {
     #region Methods
-    public static JsonElement S(CallToolResult result) => result.StructuredContent!.Value;
+    /// <summary>The JSON body, from the first text block; fails if the result carries structuredContent.</summary>
+    public static JsonElement S(CallToolResult result) => Envelope.Body(result);
 
     public static string Status(CallToolResult result) => S(result).GetProperty("status").GetString()!;
 
@@ -325,7 +326,10 @@ internal static class Drill
         return bulk[(bulk.IndexOf('\n') + 1)..bulk.LastIndexOf('\n')];
     }
 
-    /// <summary>The chars a result takes: its structured content's JSON plus every text block.</summary>
+    /// <summary>
+    /// The chars a result takes, as the server budgets it (ServerTools.PageBudgetChars, IlTools): the JSON body twice (it
+    /// was once also structuredContent) plus the bulk block. Stricter than the wire now carries.
+    /// </summary>
     public static int Size(CallToolResult result) =>
         S(result).GetRawText().Length + result.Content.Sum(c => Assert.IsType<TextContentBlock>(c).Text.Length);
 

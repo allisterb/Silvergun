@@ -112,8 +112,9 @@ public sealed partial class DrillTools
         if (full is null)
             return ToolEnvelope.Create(ToolNames.Disassemble, status, elapsed, Data(entry), message: problem);
 
-        // The listing gets what the response leaves once its fields are carried twice (structured and text; S3 review W2), and
-        // four fifths of that: neutralising forged fences adds at most a quarter.
+        // The listing gets what the response leaves once its fields are counted twice (S3 review W2; sized for structured plus
+        // text, one copy since S6 Amendment 3, kept unchanged under the S6 pre-registration), and four fifths of that:
+        // neutralising forged fences adds at most a quarter.
         var data = Data(entry);
         data["assembly"] = row!["path"]!.DeepClone();
         var maxChars = Math.Clamp(

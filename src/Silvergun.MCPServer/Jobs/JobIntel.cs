@@ -182,7 +182,7 @@ public static class JobIntel
 
     private const string GitHubHost = "api.github.com";
     private const int MaxIdChars = 100;
-    // Sized so the whole document fits get_intel's page budget, carried twice, even with every char escaped (S5 review S3).
+    // Sized so the whole document fits get_intel's page budget, counted twice (as PageBudgetChars), even with every char escaped (S5 review S3).
     private const int MaxFindings = 5;
     private const int MaxChars = 120;
     #endregion

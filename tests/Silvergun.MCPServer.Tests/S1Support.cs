@@ -134,8 +134,11 @@ internal static class InProcess
         }
     }
 
-    /// <summary>A tool result's structuredContent.</summary>
-    public static JsonElement S(ModelContextProtocol.Protocol.CallToolResult result) => result.StructuredContent!.Value;
+    /// <summary>
+    /// A tool result's JSON body, parsed from its first text block. Asserts there is no structuredContent: the body is only
+    /// ever the text block (S6 smoke run).
+    /// </summary>
+    public static JsonElement S(ModelContextProtocol.Protocol.CallToolResult result) => Envelope.Body(result);
 
     /// <summary>The single text block of a tool result.</summary>
     public static string Text(ModelContextProtocol.Protocol.CallToolResult result) =>
@@ -149,7 +152,39 @@ internal static class InProcess
     #endregion
 }
 
-/// <summary>One tool result read off the wire: structuredContent, isError and the text block.</summary>
+/// <summary>Reading a tool result's JSON body: the first text block, never structuredContent (S6 smoke run).</summary>
+internal static class Envelope
+{
+    #region Methods
+    /// <summary>The JSON body in <paramref name="result"/>'s first text block; fails if the result carries structuredContent.</summary>
+    public static JsonElement Body(ModelContextProtocol.Protocol.CallToolResult result)
+    {
+        Assert.True(result.StructuredContent is null, $"a result carries structuredContent: {result.StructuredContent}");
+        Assert.NotEmpty(result.Content);
+        return Parse(Assert.IsType<ModelContextProtocol.Protocol.TextContentBlock>(result.Content[0]).Text);
+    }
+
+    /// <summary>The JSON body in a wire <c>result</c>'s <c>content[0].text</c>; fails if it has a <c>structuredContent</c> property.</summary>
+    public static JsonElement Body(JsonElement wireResult)
+    {
+        Assert.False(wireResult.TryGetProperty("structuredContent", out var structured), $"a result carries structuredContent: {structured}");
+        return Parse(wireResult.GetProperty("content")[0].GetProperty("text").GetString()!);
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> as a standalone element. Its <see cref="JsonElement.GetRawText"/> is exactly
+    /// <paramref name="text"/>, so size and equality checks on the body measure the text block itself.
+    /// </summary>
+    public static JsonElement Parse(string text)
+    {
+        using var document = JsonDocument.Parse(text);
+        Assert.Equal(JsonValueKind.Object, document.RootElement.ValueKind);
+        return document.RootElement.Clone();
+    }
+    #endregion
+}
+
+/// <summary>One tool result read off the wire: its JSON body (the first text block), isError and that text block.</summary>
 internal sealed record ToolCall(JsonElement S, bool IsError, string Text)
 {
     public string Status => S.GetProperty("status").GetString()!;
@@ -183,8 +218,19 @@ internal sealed class McpRpc : IDisposable
         return rpc;
     }
 
-    /// <summary>One tools/call; a JSON-RPC error (not a tool error) fails the test.</summary>
+    /// <summary>
+    /// One tools/call of a tool with no bulk block (exactly one text block, the JSON body; no structuredContent); a
+    /// JSON-RPC error (not a tool error) fails the test.
+    /// </summary>
     public async Task<ToolCall> CallAsync(string tool, JsonObject? arguments = null, string? progressToken = null)
+    {
+        var result = await CallRawAsync(tool, arguments, progressToken);
+        var text = result.GetProperty("content").EnumerateArray().Single().GetProperty("text").GetString()!;
+        return new ToolCall(Envelope.Body(result), result.TryGetProperty("isError", out var e) && e.GetBoolean(), text);
+    }
+
+    /// <summary>One tools/call; returns the response's <c>result</c> as sent. A JSON-RPC error (not a tool error) fails the test.</summary>
+    public async Task<JsonElement> CallRawAsync(string tool, JsonObject? arguments = null, string? progressToken = null)
     {
         var id = Interlocked.Increment(ref next);
         var parameters = new JsonObject { ["name"] = tool, ["arguments"] = arguments ?? new JsonObject() };
@@ -193,8 +239,7 @@ internal sealed class McpRpc : IDisposable
         Child.Send(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = "tools/call", ["params"] = parameters }.ToJsonString());
         var response = await Child.WaitForResponseAsync(id);
         Assert.True(response.TryGetProperty("result", out var result), $"{tool}: a JSON-RPC error: {response}");
-        var text = result.GetProperty("content").EnumerateArray().Single().GetProperty("text").GetString()!;
-        return new ToolCall(result.GetProperty("structuredContent").Clone(), result.TryGetProperty("isError", out var e) && e.GetBoolean(), text);
+        return result.Clone();
     }
 
     public Task<ToolCall> AnalyzeAsync(string path, string depth = "standard") =>

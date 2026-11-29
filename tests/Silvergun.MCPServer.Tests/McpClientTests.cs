@@ -120,8 +120,10 @@ public sealed class McpClientTests
         var result = await client.CallToolAsync(ToolNames.GetServerInfo, new Dictionary<string, object?>(), cancellationToken: cts.Token);
 
         Assert.False(result.IsError ?? false, $"isError: {Describe(result)}");
-        Assert.True(result.StructuredContent.HasValue, "no structuredContent");
-        var s = result.StructuredContent.Value;
+        // The body is the one text block, and only that: no structuredContent (S6 smoke run).
+        Assert.False(result.StructuredContent.HasValue, $"structuredContent is set: {result.StructuredContent}");
+        var text = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
+        var s = Envelope.Parse(text.Text);
 
         Assert.True(s.GetProperty("ok").GetBoolean());
         Assert.Equal("Succeeded", s.GetProperty("status").GetString());
@@ -168,13 +170,51 @@ public sealed class McpClientTests
         Assert.Equal(McpLimits.DeepJobMemoryBytes, limits.GetProperty("deepJobMemoryBytes").GetInt64());
 
         // No host path anywhere in the result (D6.5): not the roots, not the cache, not the log directory.
-        var whole = s.GetRawText();
         foreach (var hostPath in new[] { dirs.Base, dirs.Root, secondRoot, dirs.Cache, dirs.Logs })
-            Assert.DoesNotContain(JsonEncodedText.Encode(hostPath).ToString(), whole, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(JsonEncodedText.Encode(hostPath).ToString(), text.Text, StringComparison.OrdinalIgnoreCase);
+    }
 
-        // The same JSON, serialized in one text block.
-        var text = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
-        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(text.Text), JsonNode.Parse(whole)), $"text block differs from structuredContent:\n{text.Text}\n{whole}");
+    /// <summary>
+    /// A result with bulk, through the SDK client: exactly two text blocks, the JSON body then the fence it names, and no
+    /// structuredContent (which Claude Code would show instead of both blocks; S6 smoke run).
+    /// </summary>
+    [Fact]
+    public async Task ReadFile_WithBulk_IsTwoTextBlocks_JsonThenFence_AndNoStructuredContent()
+    {
+        using var dirs = new TestDirs();
+        var package = DrillFixtures.Nupkg(dirs.Root, "mcp.envelope", "Envelope fixture.",
+            [("content/hostile.txt", System.Text.Encoding.UTF8.GetBytes(Hostile.Mix + "\n"))]);
+        using var cts = new CancellationTokenSource(InProcess.JobTimeout);
+        var stderr = new List<string>();
+        await using var client = await ConnectAsync(McpCli.Args(dirs), dirs, stderr, cts.Token);
+        var analyzed = await client.CallToolAsync(ToolNames.AnalyzePackage, new Dictionary<string, object?> { ["path"] = package }, cancellationToken: cts.Token);
+        Assert.False(analyzed.IsError ?? false, Describe(analyzed));
+        var jobId = InProcess.S(analyzed).GetProperty("jobId").GetString()!;
+        while (true)
+        {
+            var wait = InProcess.S(await client.CallToolAsync(ToolNames.WaitForJob,
+                new Dictionary<string, object?> { ["jobId"] = jobId, ["maxWaitSeconds"] = 10 }, cancellationToken: cts.Token));
+            if (!wait.GetProperty("retry").GetBoolean())
+            {
+                Assert.True(wait.GetProperty("status").GetString() == "Succeeded", wait.GetRawText());
+                break;
+            }
+        }
+
+        var result = await client.CallToolAsync(ToolNames.ReadFile,
+            new Dictionary<string, object?> { ["jobId"] = jobId, ["path"] = "content/hostile.txt" }, cancellationToken: cts.Token);
+
+        Assert.False(result.IsError ?? false, Describe(result));
+        Assert.False(result.StructuredContent.HasValue, $"structuredContent is set: {result.StructuredContent}");
+        Assert.Equal(2, result.Content.Count);
+        var json = Assert.IsType<TextContentBlock>(result.Content[0]).Text;
+        var bulk = Assert.IsType<TextContentBlock>(result.Content[1]).Text;
+        var body = Envelope.Parse(json);
+        Assert.Equal(["ok", "status", "retry"], body.EnumerateObject().Take(3).Select(p => p.Name));
+        Assert.True(body.GetProperty("ok").GetBoolean());
+        Assert.True(json.All(c => c is >= (char)0x20 and <= (char)0x7E), "the JSON text block is not printable ASCII");
+        Assert.DoesNotContain("<<<", json);
+        Drill.Fenced(bulk, body.GetProperty("content").GetProperty("fence").GetString()!);
     }
 
     [Fact]

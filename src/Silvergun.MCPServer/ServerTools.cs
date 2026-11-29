@@ -84,7 +84,10 @@ public static class McpLimits
 {
     #region Fields
     public const int ResponseBudgetChars = 20_000;
-    /// <summary>The chars a page of rows may take: a result carries it twice (structured and text), with room for the envelope.</summary>
+    /// <summary>
+    /// The chars a page of rows may take, with room for the envelope. Sized for two copies (structured and text), which
+    /// S6 Amendment 3 reduced to one; kept unchanged so paging does not move under the S6 pre-registration.
+    /// </summary>
     public const int PageBudgetChars = ResponseBudgetChars / 2 - 1_000;
     /// <summary>The chars a fenced bulk text block may take (task D6.3): it is carried once, beside small metadata.</summary>
     public const int BulkBudgetChars = 12_000;

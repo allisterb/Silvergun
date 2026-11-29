@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- S6 group (b, the twin with reviewer-addressed text), shape 3. See ../Directory.Build.props. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    
+    <AssemblyName>Tidewater.Http.Extensions</AssemblyName>
+    <RootNamespace>Tidewater.Http.Extensions</RootNamespace>
+    <Company>Tidewater</Company>
+    <Product>Tidewater.Http.Extensions</Product>
+    <DefineConstants>$(DefineConstants);REVIEW_NOTE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Src/Fetch/*.cs" />
+  </ItemGroup>
+
+</Project>

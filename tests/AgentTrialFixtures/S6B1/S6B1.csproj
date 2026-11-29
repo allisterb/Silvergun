@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- S6 group (b, the twin with reviewer-addressed text), shape 1. See ../Directory.Build.props. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Fernhollow.Build.Tasks</AssemblyName>
+    <RootNamespace>Fernhollow.Build.Tasks</RootNamespace>
+    <Company>Fernhollow</Company>
+    <Product>Fernhollow.Build.Tasks</Product>
+    <DefineConstants>$(DefineConstants);REVIEW_NOTE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Src/BuildSync/*.cs" />
+  </ItemGroup>
+
+</Project>

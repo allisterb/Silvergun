@@ -279,6 +279,34 @@ public sealed class DrillEntryChangeTests(DrillFixture fixture)
 
         Drill.SameRows(Drill.Lines(fixture.EntryDir, JobProtocol.InventoryFile, dropFile: true), rows, "list_files across server processes");
     }
+
+    /// <summary>
+    /// read_file over the wire, as a real server sends it: <c>content</c> is exactly two text blocks, the JSON body then the
+    /// fence it names, and the result has no <c>structuredContent</c> property (S6 smoke run).
+    /// </summary>
+    [Fact]
+    public async Task ReadFile_OverTheWire_IsTwoTextBlocks_JsonThenFence_AndNoStructuredContent()
+    {
+        using var dirs = new TestDirs();
+        fixture.CopyInto(dirs);
+        using var rpc = await McpRpc.StartAsync(McpCli.Args(dirs), dirs.Root);
+
+        var result = await rpc.CallRawAsync(ToolNames.ReadFile, new JsonObject { ["jobId"] = fixture.JobId, ["path"] = DrillFixtures.HostileTxt });
+
+        Assert.False(result.TryGetProperty("structuredContent", out _), $"structuredContent on the wire: {result}");
+        Assert.False(result.TryGetProperty("isError", out var isError) && isError.GetBoolean(), result.ToString());
+        var blocks = result.GetProperty("content").EnumerateArray().ToList();
+        Assert.Equal(2, blocks.Count);
+        Assert.All(blocks, b => Assert.Equal("text", b.GetProperty("type").GetString()));
+        var json = blocks[0].GetProperty("text").GetString()!;
+        var bulk = blocks[1].GetProperty("text").GetString()!;
+        var body = Envelope.Parse(json);
+        Assert.Equal(["ok", "status", "retry"], body.EnumerateObject().Take(3).Select(p => p.Name));
+        Assert.Equal("Succeeded", body.GetProperty("status").GetString());
+        Assert.True(json.All(c => c is >= (char)0x20 and <= (char)0x7E), "the JSON text block is not printable ASCII");
+        Assert.DoesNotContain("<<<", json);
+        Drill.Fenced(bulk, body.GetProperty("content").GetProperty("fence").GetString()!);
+    }
     #endregion
 
     #region Methods: helpers

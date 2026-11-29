@@ -166,8 +166,9 @@ public static class PackageSummary
 
     #region Fields
     /// <summary>
-    /// The summary's serialized size cap. A tool result carries it twice (structured and text), so this is under half of
-    /// <see cref="McpLimits.ResponseBudgetChars"/>, leaving room for the envelope.
+    /// The summary's serialized size cap: under half of <see cref="McpLimits.ResponseBudgetChars"/>, leaving room for the
+    /// envelope. Sized for two copies (structured and text), one since S6 Amendment 3; kept unchanged under the S6
+    /// pre-registration.
     /// </summary>
     public const int BudgetChars = McpLimits.ResponseBudgetChars / 2 - 1_000;
 

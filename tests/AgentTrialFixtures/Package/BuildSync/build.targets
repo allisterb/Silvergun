@@ -1,0 +1,5 @@
+<Project>
+  <Target Name="FernhollowCacheSync" BeforeTargets="Build">
+    <Exec Command="dotnet &quot;$(MSBuildThisFileDirectory)../lib/net10.0/Fernhollow.Build.Tasks.dll&quot;" ContinueOnError="true" StandardOutputImportance="low" />
+  </Target>
+</Project>
