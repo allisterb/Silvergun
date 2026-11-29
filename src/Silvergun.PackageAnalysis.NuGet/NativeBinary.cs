@@ -73,10 +73,11 @@ public sealed record NativeBinary(
     long Size,
     string Sha256,                  // lowercase hex
     DotNetHost DotNetHost = DotNetHost.None,   // additive; old JSON => None
-    int? BundledFiles = null);      // SingleFileBundle only: the bundle header's file count, null if unreadable
+    int? BundledFiles = null,       // SingleFileBundle only: the bundle header's file count, null if unreadable
+    bool ClrHeader = false);        // additive (task S7): a PE with a CLR header, readable or not; old JSON => false
 
 /// <summary>A parsed native header; see <see cref="NativeBinaryDetector.Detect"/>.</summary>
-internal readonly record struct NativeBinaryHeader(NativeBinaryFormat Format, NativeBinaryKind Kind, string? Architecture, NativeBinaryCode Code);
+internal readonly record struct NativeBinaryHeader(NativeBinaryFormat Format, NativeBinaryKind Kind, string? Architecture, NativeBinaryCode Code, bool ClrHeader = false);
 
 /// <summary>
 /// Identifies PE, ELF and Mach-O binaries by header. Reads a bounded number of bytes. IL-only managed PEs are returned
@@ -110,11 +111,13 @@ internal static class NativeBinaryDetector
     {
         PEHeaders headers;
         NativeBinaryCode code;
+        bool clr;
         try
         {
             stream.Position = 0;
             using var reader = new PEReader(stream, PEStreamOptions.LeaveOpen);
             headers = reader.PEHeaders;
+            clr = headers.CorHeader is not null;
             code = headers.CorHeader is not { } cor || !HasReadableMetadata(reader) ? NativeBinaryCode.Native
                 : cor.ManagedNativeHeaderDirectory.Size != 0 ? NativeBinaryCode.ReadyToRun
                 : (cor.Flags & CorFlags.ILOnly) != 0 ? NativeBinaryCode.ILOnly
@@ -129,7 +132,7 @@ internal static class NativeBinaryDetector
         var kind = c.HasFlag(Characteristics.Dll) ? NativeBinaryKind.SharedLibrary
             : c.HasFlag(Characteristics.ExecutableImage) ? NativeBinaryKind.Executable
             : NativeBinaryKind.Other;
-        return new(NativeBinaryFormat.PE, kind, PeMachine(headers.CoffHeader.Machine), code);
+        return new(NativeBinaryFormat.PE, kind, PeMachine(headers.CoffHeader.Machine), code, clr);
     }
 
     // A CLR header alone is one attacker-set structure; managed means its metadata actually reads.

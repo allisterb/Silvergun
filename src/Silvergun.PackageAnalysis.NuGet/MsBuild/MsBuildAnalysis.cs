@@ -394,7 +394,13 @@ public static class MsBuildAnalysis
                 PackageFilesOf(expanded.SelectMany(c => MsBuildExpander.AnchoredPaths(c.Text, c.Unresolved))),
                 // The raw text too: a literal token is never lost to an expansion cap (S4 review round 2, C3).
                 [.. expanded.Select(c => c.Text).Append(command).SelectMany(text => AgentConfigPaths.Mentioned(MsBuildExpander.Display(text))).Distinct(StringComparer.Ordinal)],
-                expanded.Any(c => c.Unresolved));
+                expanded.Any(c => c.Unresolved))
+            {
+                // Uncapped (review round 4, C1): a cap in command order would let decoys run first push the payload out.
+                // Bounded anyway by the package's own files.
+                Runs = [.. expanded.SelectMany(c => MsBuildExpander.RunTargets(c.Text).Select(word => MsBuildExpander.Normalize(word, c.Unresolved)))
+                    .SelectMany(context.Lookup).Distinct()],
+            };
         }).ToList();
 
         var writes = new List<MsBuildWriteFact>();

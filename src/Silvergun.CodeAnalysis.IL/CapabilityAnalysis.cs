@@ -98,10 +98,12 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
             var findings = new List<ApiCallFinding>();
             var skipped = new List<string>();
             var analyzed = 0;
+            var (own, ownCut) = OwnTypes();
+            var calls = new OwnCalls(own);
 
             foreach (var method in assembly.Methods)
             {
-                if (ScanMethod(method) is not { } result)
+                if (ScanMethod(method, calls) is not { } result)
                     continue;
 
                 if (result.Skip is not null)
@@ -118,7 +120,11 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
             // cannot see it at all. Scan the full type/method set separately for the pinvokeimpl flag and for
             // [UnmanagedCallersOnly]. This adds only NativeImport/NativeExport findings and does not touch the
             // method-count bookkeeping, so it can never double-count a real call site.
-            findings.AddRange(ScanInteropDeclarations());
+            var interop = ScanInteropDeclarations();
+            findings.AddRange(interop);
+            // A P/Invoke has no body to scan, yet a call to it is a call the walk must follow to its NativeImport finding.
+            foreach (var declared in interop)
+                calls.Define(OwnMethod.Of(declared.CallerType, declared.CallerMethod));
 
             var ordered = findings
                 .Distinct()
@@ -136,7 +142,15 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
                 MethodsTotal: analyzed + skipped.Count,
                 MethodsAnalyzed: analyzed,
                 MethodsSkipped: skipped.Count,
-                SkippedMethods: skipped);
+                SkippedMethods: skipped)
+            {
+                EntryPoint = EntryPoint(),
+                OwnCalls = [.. calls.All],
+                OwnCallsCut = ownCut || calls.Cut,
+                UnreadMethods = calls.Unread,
+                // Unknown when any read failed: then a virtual call may land on any method of its name.
+                VirtualMethods = ownCut ? null : calls.VirtualMethods(),
+            };
 
             return Result.Success(report);
         }
@@ -152,7 +166,7 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
     // deriving the caller name, or enumerating the operations throws (a crafted or corrupt body) — never
     // fatally. Per-operation matching is per-op try/catch, so one throwing call site is dropped individually
     // while its siblings' findings are kept and the method still counts as analyzed (ADR 0005).
-    private (IReadOnlyList<ApiCallFinding> Findings, string? Skip)? ScanMethod(IMethodDefinition method)
+    private (IReadOnlyList<ApiCallFinding> Findings, string? Skip)? ScanMethod(IMethodDefinition method, OwnCalls calls)
     {
         // Guarded body read first, before any name read: a bodyless candidate must drop out before a failure to
         // read its NAME could turn it into a spurious skip, which would inflate MethodsTotal over the old filter.
@@ -165,25 +179,38 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
         // per-method guard and fail the whole analysis instead of skipping this one method. The name is re-read
         // inside the guard below to refine the qualifier to "Type.Method" for a well-formed method.
         string qualifier = AssemblyAnalyzer.SafeName(method);
+        OwnMethod? caller = null;
         try
         {
             var callerType = AssemblyAnalyzer.TypeName(method.ContainingTypeDefinition);
             var callerMethod = method.Name.Value;
             qualifier = $"{callerType}.{callerMethod}";
+            caller = OwnMethod.Of(callerType, callerMethod);
 
             // An unreadable body is a counted skip, named as precisely as the metadata allows — the names are
-            // resolved above first so the entry reads "Type.Method" rather than degrading with the body.
+            // resolved above first so the entry reads "Type.Method" rather than degrading with the body. A walk that
+            // reaches it must say so (task S7 review C1).
             if (read.Body is null)
+            {
+                calls.Unreadable(caller);
                 return Skip(qualifier, "scan threw: " + read.Error);
+            }
 
+            calls.Define(caller);
             var findings = read.Body.Operations
-                .SelectMany(op => ScanOperation(op, callerType, callerMethod))
+                .SelectMany(op =>
+                {
+                    calls.Add(caller, op);
+                    return ScanOperation(op, callerType, callerMethod);
+                })
                 .ToArray();
 
             return (findings, null);
         }
         catch (Exception ex)
         {
+            if (caller is not null)
+                calls.Unreadable(caller);
             return Skip(qualifier, "scan threw: " + ex.Message);
         }
     }
@@ -339,6 +366,86 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
             ? string.Empty
             : new string(component.Where(c => !char.IsControl(c)).Select(c => c == '!' ? '_' : c).ToArray());
 
+    // Every type the module defines, by key, with the names of its virtual methods and the keys of its base types (task S7
+    // review round 2, C2): what a construction can have the runtime or the BCL call. Flags and names only, never a signature;
+    // one unreadable type costs its own facts. A module whose types cannot be listed gives none, and says so.
+    private (Dictionary<string, OwnType> Types, bool Cut) OwnTypes()
+    {
+        try
+        {
+            var types = new Dictionary<string, OwnType>(StringComparer.Ordinal);
+            // A failed read never shrinks what a walk can reach (review round 3, C1): it cuts the own calls instead, which
+            // makes every walk say `cut` and lets a virtual call land on any method of its name.
+            var failed = false;
+            foreach (var t in assembly.Module.GetAllTypes())
+            {
+                var key = OwnMethod.TypeKey(AssemblyAnalyzer.TypeName(t));
+                if (!types.TryGetValue(key, out var own))
+                    types[key] = own = new OwnType(key, [], []);
+                try
+                {
+                    own.Bases.UnionWith(t.BaseClasses.Select(Definition).OfType<ITypeReference>().Select(b => OwnMethod.TypeKey(AssemblyAnalyzer.TypeName(b))));
+                }
+                catch (Exception)
+                {
+                    failed = true;
+                }
+                IMethodDefinition[] methods;
+                try
+                {
+                    methods = [.. t.Methods];
+                }
+                catch (Exception)
+                {
+                    failed = true;
+                    continue;
+                }
+                foreach (var m in methods)
+                    try
+                    {
+                        if (m.IsVirtual)
+                            own.Virtuals.Add(m.Name.Value);
+                    }
+                    catch (Exception)
+                    {
+                        failed = true;
+                    }
+            }
+            if (failed)
+                Runtime.Warn("Some of the module's types or methods could not be read for the own-call scan; entry-point walks are marked cut.");
+            return (types, failed);
+        }
+        catch (Exception ex)
+        {
+            Runtime.Warn("Could not list the module's types for the own-call scan: {0}", ex.Message);
+            return ([], true);
+        }
+    }
+
+    // A generic instance or specialized nested type as its definition, whose key is the same and costs no arguments.
+    private static ITypeReference? Definition(ITypeReference? type) => type switch
+    {
+        IGenericTypeInstanceReference g => g.GenericType,
+        ISpecializedNestedTypeReference s => s.UnspecializedVersion,
+        _ => type,
+    };
+
+    // The module's entry point, read without resolving it; null for a library or an unreadable reference.
+    private OwnMethod? EntryPoint()
+    {
+        try
+        {
+            return assembly.Module.EntryPoint is { } ep && ep != Dummy.MethodReference
+                ? OwnMethod.Of(AssemblyAnalyzer.TypeName(ep.ContainingType), ep.Name.Value)
+                : null;
+        }
+        catch (Exception ex)
+        {
+            Runtime.Warn("Could not read the module's entry point: {0}", ex.Message);
+            return null;
+        }
+    }
+
     private static (IReadOnlyList<ApiCallFinding> Findings, string? Skip) Skip(string qualifier, string reason)
     {
         Runtime.Warn("Skipping method {0}: {1}", qualifier, reason);
@@ -441,8 +548,154 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
     #endregion
 
     #region Fields
+    /// <summary>The most distinct own calls one report keeps (task S7); past it, <see cref="CapabilityReport.OwnCallsCut"/>.</summary>
+    public const int MaxOwnCalls = 100_000;
+
     private const string UnmanagedCallersOnlyAttribute = "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute";
     private const string EntryPointArgument = "EntryPoint";
     private const string ManagedExportModule = "<managed>";
+    private const string TypeInitializer = ".cctor";
+    private const string StateMachineStep = "MoveNext";
+
+    /// <summary>The type key of a virtual edge through a slot outside the assembly: resolved by the callee's name alone.</summary>
+    public const string ExternalSlot = "<external>";
+    #endregion
+
+    #region Types
+    // The own calls of the scan (task S7): every call site, constructor use or method-pointer load whose callee's declaring
+    // type is an own type, and the type initializer a static member use or construction of an own type can run. Names
+    // only, never a resolution (the same reason as ClassificationKey). A failure at one operation drops that edge only.
+    // One own type's key, the keys of its base types and the names of its virtual methods.
+    private sealed record OwnType(string Key, HashSet<string> Bases, HashSet<string> Virtuals);
+
+    private sealed class OwnCalls(Dictionary<string, OwnType> own)
+    {
+        #region Properties
+        // A direct edge only to a method the scan saw a body for: a type initializer or MoveNext the edges assume may not
+        // exist. A virtual edge stays whatever its slot: an abstract or interface method has no body, and the walk resolves
+        // it by name to the bodies that do.
+        public IEnumerable<OwnCall> All => calls.Where(c => c.Virtual || defined.Contains(c.Callee));
+
+        public bool Cut { get; private set; }
+
+        // Methods whose bodies could not be read: a walk that reaches one has not seen everything it reaches.
+        public IReadOnlySet<OwnMethod> Unread => unread;
+        #endregion
+
+        #region Methods
+        public void Define(OwnMethod method) => defined.Add(method);
+
+        public void Unreadable(OwnMethod method)
+        {
+            defined.Add(method);
+            unread.Add(method);
+        }
+
+        public void Add(OwnMethod caller, IOperation op)
+        {
+            if (own.Count == 0)
+                return;
+            try
+            {
+                switch (op.OperationCode)
+                {
+                    case OperationCode.Call or OperationCode.Callvirt or OperationCode.Newobj or OperationCode.Ldftn or OperationCode.Ldvirtftn when op.Value is IMethodReference m:
+                        var isVirtual = op.OperationCode is OperationCode.Callvirt or OperationCode.Ldvirtftn;
+                        if (Own(m.ContainingType) is { } type)
+                        {
+                            // Direct to the method named (C# calls non-virtual instance methods with callvirt too), and,
+                            // for a virtual call, to every own virtual method of the name.
+                            Edge(caller, new OwnMethod(type, m.Name.Value), false);
+                            if (isVirtual)
+                                Edge(caller, new OwnMethod(type, m.Name.Value), true);
+                            Edge(caller, new OwnMethod(type, TypeInitializer), false);
+                            if (op.OperationCode == OperationCode.Newobj)
+                                Constructed(caller, type);
+                        }
+                        // A virtual call through a BCL slot (IDisposable.Dispose, object.ToString, …) can land on an own
+                        // override of the name: the walk resolves the name, the declaring type does not matter (review C2).
+                        else if (isVirtual)
+                            Edge(caller, new OwnMethod(ExternalSlot, m.Name.Value), true);
+                        break;
+                    case OperationCode.Ldsfld or OperationCode.Ldsflda or OperationCode.Stsfld when op.Value is IFieldReference f:
+                        if (Own(f.ContainingType) is { } owner)
+                            Edge(caller, new OwnMethod(owner, TypeInitializer), false);
+                        break;
+                    // An async or iterator method only fills its state machine's fields and hands it to the runtime, which
+                    // calls MoveNext: a write to an own type's field, or its construction, reaches that type's MoveNext.
+                    case OperationCode.Stfld or OperationCode.Ldflda when op.Value is IFieldReference f:
+                        if (Own(f.ContainingType) is { } machine)
+                            Edge(caller, new OwnMethod(machine, StateMachineStep), false);
+                        break;
+                    // A value of an own type made without newobj (a boxed or zeroed struct) can be handed to the BCL too.
+                    case OperationCode.Box or OperationCode.Initobj when op.Value is ITypeReference t:
+                        if (Own(t) is { } value)
+                        {
+                            Edge(caller, new OwnMethod(value, TypeInitializer), false);
+                            Constructed(caller, value);
+                        }
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                Runtime.Warn("Skipping an own-call edge in {0}.{1}: {2}", caller.Type, caller.Method, ex.Message);
+            }
+        }
+
+        // A constructed own object: the runtime may run its state machine step, and the runtime or the BCL any virtual
+        // method of its type or its own base types (ToString in Console.WriteLine, Equals in a dictionary, a finalizer):
+        // an edge to each, kept only where there is a body (review round 2, C2).
+        private void Constructed(OwnMethod caller, string type)
+        {
+            if (Cut)
+                return;
+            // Before the memo: a type first met as another's base still gets its own state machine step (round 5, S2).
+            Edge(caller, new OwnMethod(type, StateMachineStep), false);
+            // Once per (caller, type): a body of many construction sites costs one expansion (review round 3, W1).
+            if (!constructed.Add((caller, type)))
+                return;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            // Every type of the chain is memoized for the caller, not just the one constructed: a base shared by many
+            // derived types is expanded once per caller (review round 4, W1). No depth bound (review round 5, C1): a bound
+            // would hide a deep root base's overrides, and the memo already expands each type at most once per caller. A
+            // type marked expanded had its whole chain expanded with it, so stopping at a marked type loses nothing.
+            for (var next = new Queue<string>([type]); next.Count > 0;)
+                if (own.TryGetValue(next.Dequeue(), out var t) && seen.Add(t.Key) && (t.Key == type || constructed.Add((caller, t.Key))))
+                {
+                    foreach (var name in t.Virtuals)
+                        Edge(caller, new OwnMethod(t.Key, name), false);
+                    foreach (var b in t.Bases)
+                        next.Enqueue(b);
+                }
+        }
+
+        // The own set's own instance of the type's key, so a hundred thousand edges share one string per type.
+        private string? Own(ITypeReference? type) =>
+            Definition(type) is { } definition && definition != Dummy.TypeReference
+                && own.TryGetValue(OwnMethod.TypeKey(AssemblyAnalyzer.TypeName(definition)), out var t) ? t.Key : null;
+
+        // The own methods the walk may land a virtual call on.
+        public IReadOnlySet<OwnMethod> VirtualMethods() =>
+            own.Values.SelectMany(t => t.Virtuals.Select(name => new OwnMethod(t.Key, name))).ToHashSet();
+
+        private void Edge(OwnMethod caller, OwnMethod callee, bool isVirtual)
+        {
+            if (caller == callee || Cut)
+                return;
+            if (calls.Count >= MaxOwnCalls)
+                Cut = !calls.Contains(new OwnCall(caller, callee, isVirtual));
+            else
+                calls.Add(new OwnCall(caller, callee, isVirtual));
+        }
+        #endregion
+
+        #region Fields
+        private readonly HashSet<OwnCall> calls = [];
+        private readonly HashSet<OwnMethod> defined = [];
+        private readonly HashSet<OwnMethod> unread = [];
+        private readonly HashSet<(OwnMethod Caller, string Type)> constructed = [];
+        #endregion
+    }
     #endregion
 }

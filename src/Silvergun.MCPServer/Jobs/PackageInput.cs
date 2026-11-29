@@ -143,6 +143,9 @@ public static class PackageInput
     // The smallest zip: an empty end-of-central-directory record.
     private const long MinPackageBytes = 22;
 
-    private static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(5);
+    // Bounds an open that never returns (a path swapped for a FIFO after the check), not a slow one: on a loaded Windows
+    // machine, an ordinary fresh file's open has stalled past 5 s (four MCP test runs, 2026-11-27 to 11-29, likely on-access
+    // scanning), so the bound is generous.
+    private static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(30);
     #endregion
 }

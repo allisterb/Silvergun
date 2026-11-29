@@ -118,6 +118,9 @@
          by-ref, and every C# by-ref flavour). Own project so it moves no pinned baseline; located via typeof(PointerParameters)
          and read as metadata only. -->
     <ProjectReference Include="..\Silvergun.CodeAnalysis.IL.Tests.PointerParameterFixture\Silvergun.CodeAnalysis.IL.Tests.PointerParameterFixture.csproj" />
+    <!-- The entry-point closure fixture of task S7 (an Exe; EntryPointReachFixtureTests). A plain reference copies its dll here;
+         it is located BY PATH (EntryPointFixtureAssembly) and read as metadata, never loaded or run. -->
+    <ProjectReference Include="..\Silvergun.CodeAnalysis.IL.Tests.EntryPointFixture\Silvergun.CodeAnalysis.IL.Tests.EntryPointFixture.csproj" />
   </ItemGroup>
 
 </Project>

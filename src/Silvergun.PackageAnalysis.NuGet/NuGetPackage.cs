@@ -757,7 +757,7 @@ public sealed class NuGetPackage : Runtime, IDisposable
         var scan = DotNetHostScanner.Scan(fs);
         var native = h.Code == NativeBinaryCode.Native;
         return (new NativeBinary(reported, h.Format, h.Kind, h.Architecture, h.Code, role, fs.Length, scan.Sha256,
-                native ? scan.Host : DotNetHost.None, native ? scan.BundledFiles : null),
+                native ? scan.Host : DotNetHost.None, native ? scan.BundledFiles : null, h.ClrHeader),
             native ? scan.BundleHeaderOffset : -1);
     }
 

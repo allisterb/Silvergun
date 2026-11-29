@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The entry-point closure fixture for task S7 (docs/agent/tasks/mcp-s7-build-exec-link.md §3): an Exe whose Main reaches
+         a sink directly, two own calls away, only through a type initializer, through a virtual and an interface call, round
+         a cycle, through a generic type and an async method; beside a sink nothing reaches. Ground truth lives in
+         EntryPointReachFixtureTests. Release-shaped (Optimize on), so async state machines are structs, as a package ships.
+
+         It is NEVER run and never loaded by a test host: the tests locate its dll by path and read it as metadata, and the
+         MCP tests pack it into a .nupkg that a job only analyzes. No nesting deeper than one level, no PackageReference. -->
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Optimize>true</Optimize>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+</Project>

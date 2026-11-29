@@ -48,6 +48,30 @@ public sealed record ApiCallFinding(
                             // "<managed>!entryPoint" exported entry point for NativeExport, where "<managed>" is a
                             // literal marker — the owning method is not repeated, it is already in CallerMethod)
 
+/// <summary>
+/// One of an assembly's own methods, keyed as findings key their callers: the declaring type's name, cut at its first
+/// <c>&lt;</c> or <c>`</c> (<see cref="Of"/>), and the method's name. Overloads, and a generic type's instantiations, share
+/// a key: a walk over these keys reaches at least what the IL does (task S7).
+/// </summary>
+public sealed record OwnMethod(string Type, string Method)
+{
+    #region Methods
+    /// <summary>The key of <paramref name="method"/> on a type rendered as <paramref name="type"/>.</summary>
+    public static OwnMethod Of(string type, string method) => new(TypeKey(type), method);
+
+    /// <summary><paramref name="type"/> without its generic arguments or arity.</summary>
+    public static string TypeKey(string type) => type.IndexOfAny(['<', '`']) is var i and >= 0 ? type[..i] : type;
+    #endregion
+}
+
+/// <summary>
+/// A call, constructor use or method-pointer load from one own method to another; a static member use that runs a type
+/// initializer (<c>.cctor</c>); or a construction or field write of an own type that hands it to the runtime as an async or
+/// iterator state machine (its <c>MoveNext</c>). Only to methods the assembly defines. <paramref name="Virtual"/>: a
+/// <c>callvirt</c> or <c>ldvirtftn</c>, which can land on any own override of the name.
+/// </summary>
+public sealed record OwnCall(OwnMethod Caller, OwnMethod Callee, bool Virtual);
+
 /// <summary>A serializable capability report for a single analyzed assembly.</summary>
 public sealed record CapabilityReport(
     string AssemblyName,
@@ -59,6 +83,28 @@ public sealed record CapabilityReport(
     int MethodsSkipped,
     IReadOnlyList<string> SkippedMethods)   // "TypeName.MethodName: <reason>"
 {
+    #region Properties
+    /// <summary>The module's entry point (<c>Main</c>), or null for a library (task S7).</summary>
+    [JsonIgnore]
+    public OwnMethod? EntryPoint { get; init; }
+
+    /// <summary>The distinct calls between the assembly's own methods, at most <see cref="CapabilityAnalysis.MaxOwnCalls"/> (task S7).</summary>
+    [JsonIgnore]
+    public IReadOnlyList<OwnCall> OwnCalls { get; init; } = [];
+
+    /// <summary>More own calls existed than <see cref="OwnCalls"/> holds, or an own-type list could not be read.</summary>
+    [JsonIgnore]
+    public bool OwnCallsCut { get; init; }
+
+    /// <summary>Own methods whose bodies could not be read (they are among <see cref="SkippedMethods"/>), task S7.</summary>
+    [JsonIgnore]
+    public IReadOnlySet<OwnMethod> UnreadMethods { get; init; } = new HashSet<OwnMethod>();
+
+    /// <summary>Own methods flagged virtual: the only ones a virtual call can land on (task S7). Null: not recorded, so any.</summary>
+    [JsonIgnore]
+    public IReadOnlySet<OwnMethod>? VirtualMethods { get; init; }
+    #endregion
+
     #region Methods
     /// <summary>Serializes this report to indented JSON with enums written as their names.</summary>
     public string ToJson() => JsonSerializer.Serialize(this, jsonOptions);

@@ -235,6 +235,15 @@ public sealed record PackageCapabilityReport(
     #endregion
 
     #region Methods
+    /// <summary>
+    /// Whether <paramref name="a"/> was not analyzed because it is native code (task S7 B3): the native pass read a
+    /// well-formed header with no CLR header at all. A malformed file, or one whose CLR header is there but unreadable, is
+    /// a failure to read an assembly, never "native". Its <see cref="AssemblyScanResult.SkipReason"/> still stands.
+    /// </summary>
+    public bool IsNativeCode(AssemblyScanResult a) =>
+        a.Report is null && !a.NotInventoried && Yara.YaraPathSafety.Escape(a.Assembly.RelativePath) is var path
+            && NativeBinaries.Any(n => n.Code == NativeBinaryCode.Native && n.Kind != NativeBinaryKind.Malformed && !n.ClrHeader && n.RelativePath == path);
+
     /// <summary>Serializes this report to indented JSON with enums written as their names.</summary>
     public string ToJson() => JsonSerializer.Serialize(this, jsonOptions);
 

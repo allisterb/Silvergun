@@ -98,11 +98,16 @@ public static class JobWorker
             JobArtifacts.WriteAtomic(request.JobDir, JobProtocol.IntelFile, Encoding.UTF8.GetBytes(intel.ToJsonString(JobProtocol.JsonOptions)));
             // What agents read never names a host directory (D6.5): the job's own, then the machine's.
             var hostPaths = HostPaths.ForJob(request.JobDir, files, Directory.Exists(files) ? NuGetPackage.ContentRootOf(files, nupkg) : null);
+            // Before the summary, which shows the Execs that run package code (task S7); the rows reuse it.
+            clock.Enter("msbuild");
+            var msbuild = AnalyzeMsBuild(output, files, nupkg);
+            clock.Enter("write");
             JobArtifacts.WriteAtomic(request.JobDir, JobProtocol.ReportFile, Encoding.UTF8.GetBytes(output.ReportJson));
             JobArtifacts.WriteAtomic(request.JobDir, JobProtocol.GateFile, JsonSerializer.SerializeToUtf8Bytes(output.Gate, JobProtocol.JsonOptions));
             JobArtifacts.WriteAtomic(request.JobDir, JobProtocol.SummaryFile,
-                Encoding.UTF8.GetBytes(PackageSummary.Build(output.Report, output.Gate, request.Depth, output.GatingIndicators, hostPaths).ToJsonString(JobProtocol.JsonOptions)));
-            WriteDrillDown(request.JobDir, output, files, nupkg, hostPaths, clock);
+                Encoding.UTF8.GetBytes(PackageSummary.Build(output.Report, output.Gate, request.Depth, output.GatingIndicators, hostPaths, msbuild.Links)
+                    .ToJsonString(JobProtocol.JsonOptions)));
+            WriteDrillDown(request.JobDir, output, files, nupkg, hostPaths, msbuild);
             var (elapsed, stages) = clock.Finish();
             writer.Write(new JobDone(elapsed, stages));
             return JobProtocol.ExitDone;
@@ -117,10 +122,20 @@ public static class JobWorker
         }
     }
 
+    // The MSBuild pass over the package's content, joined to the IL pass (task S7).
+    private static MsBuildOutcome AnalyzeMsBuild(JobScanOutput output, string files, string nupkg)
+    {
+        var contentRoot = Directory.Exists(files) ? NuGetPackage.ContentRootOf(files, nupkg) : files;
+        var packageFiles = Directory.Exists(contentRoot)
+            ? Directory.EnumerateFiles(contentRoot, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = true })
+            : [];
+        return MsBuildRows.Analyze(output.Report, contentRoot, packageFiles);
+    }
+
     // The drill-down row files (tasks S2, S3, S4), then their index, last: the inventory first, so the other lists name files as
     // it does; the members before the findings, which carry the caller tokens the members walk found.
     private static void WriteDrillDown(string jobDir, JobScanOutput output, string files, string nupkg, IReadOnlyList<(string Path, string Label)> hostPaths,
-        StageClock clock)
+        MsBuildOutcome msbuildOutcome)
     {
         PackagePaths paths;
         JsonObject inventory;
@@ -131,13 +146,7 @@ public static class JobWorker
             inventory = rows.Index();
         }
         var members = MemberRows.Write(jobDir, output.Report, paths);
-        clock.Enter("msbuild");
-        var contentRoot = Directory.Exists(files) ? NuGetPackage.ContentRootOf(files, nupkg) : files;
-        var packageFiles = Directory.Exists(contentRoot)
-            ? Directory.EnumerateFiles(contentRoot, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = true })
-            : [];
-        var msbuild = MsBuildRows.Write(jobDir, output.Report, contentRoot, packageFiles, paths);
-        clock.Enter("write");
+        var msbuild = MsBuildRows.Write(jobDir, output.Report, msbuildOutcome, paths, hostPaths);
         var index = new JsonObject
         {
             ["files"] = inventory,

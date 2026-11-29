@@ -88,7 +88,17 @@ public sealed record MsBuildTargetFact(int Line, string Name, string? BeforeTarg
 /// files its command names (full paths); <see cref="AgentConfigMentioned"/> the agent-configuration tokens in its text.
 /// </summary>
 public sealed record MsBuildExecFact(int Line, string? Target, string Command, string? ContinueOnError, string? IgnoreExitCode, string? IgnoreStandardErrorWarningFormat,
-    string? WorkingDirectory, IReadOnlyList<string> Conditions, string? Program, IReadOnlyList<string> PackageFiles, IReadOnlyList<string> AgentConfigMentioned, bool Unresolved);
+    string? WorkingDirectory, IReadOnlyList<string> Conditions, string? Program, IReadOnlyList<string> PackageFiles, IReadOnlyList<string> AgentConfigMentioned, bool Unresolved)
+{
+    #region Properties
+    /// <summary>
+    /// The package files the command runs (full paths, task S7): each command's program, or the file the <c>dotnet</c>
+    /// host runs (<see cref="MsBuildExpander.RunTargets"/>). Usually among <see cref="PackageFiles"/>, but not always: a
+    /// quoted path with a <c>,</c> or <c>(</c> is whole here and cut there.
+    /// </summary>
+    public IReadOnlyList<string> Runs { get; init; } = [];
+    #endregion
+}
 
 /// <summary>
 /// A file-writing task's destination: <see cref="Task"/> (<c>Copy</c>, <c>WriteLinesToFile</c>, …) and the

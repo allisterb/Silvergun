@@ -101,6 +101,18 @@ loads.
   They hold even when the row list is cut.
 - **An `exec` row** carries the command, its first word (`program`), and `packageFiles`: the package's own files the
   command names. A command that runs `dotnet` on a package DLL runs that DLL's code at build time.
+- **`runs`** on an `exec` row lists the package files the command runs: its program, or the file `dotnet` (or
+  `dotnet exec`) runs. A file the command only names is not in it.
+  - For an analyzed assembly, `entryPoint` is its `Main`, and `capabilities` and `calls` are what the code reached from
+    `Main` inside that assembly does. `capabilitiesInAssembly` counts the whole assembly, for comparison.
+  - `closure: cut` means the walk stopped at its bound, so more may be reached. `closure: unread` means a reached
+    method's body could not be read (`unread` counts them). Calls into other assemblies, reflection and delegates are
+    not followed. `status: notAnalyzed` or `native` means the code was not read, and `reason` says why. `callsCut: true`
+    means the row was too long to list the calls; the counts still hold.
+  - Runs are listed heaviest first: code Silvergun did not fully see, then the most kinds of sink reached. `runsTotal`
+    counts them all.
+  - `get_summary` lists the loaded ones as `highlights.buildExecs`. Each is one fact: this build step runs this code,
+    and that code does these things.
 - **A `write` row** gives each destination as an anchor and a path, such as `{project}/../.claude/skills`.
   - `outsideOutput: true` means the task writes outside `bin/` and `obj/`; `null` means a part of the destination is
     unresolved, so it could be anywhere.
@@ -152,7 +164,13 @@ an id and version, refuse with `NotPermitted`.
 - File paths are escaped package text. Pass a path's untrusted value back exactly as you received it. A row with
   `pathForm: "report"` names a file in the report's own form, and `read_file` may not accept that form.
 - Zero capabilities is not "nothing found" when `analyzed` is lower than `assemblies` (some assemblies were not read),
-  or when `methodsSkipped` is above 0 (some method bodies were not read).
+  when `methodsSkipped` is above 0 (some method bodies were not read), or when an assembly's `note` is `noMethodBodies`.
+  Such an assembly was read but holds no method bodies, as a reference assembly or a type-forwarding facade does.
+- An assembly with `native: true` is native code in an assembly's place. It was not read as IL, which is expected for
+  native code. The `native` findings kind describes it.
+- The summary's `gate` gives each exit code a reason: `findings` (2: a gating finding, under `--strict` only),
+  `incomplete` (3: some pass did not complete; the `caveats` say which) or `clean` (0). A default-mode 0 while strict
+  mode is not 0 is `notGated`: default mode does not gate those findings, so it is not clean.
 - A short list inside a row is cut at a few items: compare it with its total, such as `tags` with `tagsTotal`. A
   folder's `reasons` are cut the same way (`reasonsTotal`, `notesTotal`). `reasonsCut: true` means they were all left
   out to fit the row; the verdicts are still whole. On a finding, `listsCut: true` means its short lists were left out

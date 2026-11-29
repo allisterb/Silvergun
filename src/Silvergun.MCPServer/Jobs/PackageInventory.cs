@@ -35,6 +35,7 @@ public static class PackageInventory
         var jobDir = Path.GetDirectoryName(filesDir)!;
         var contentRoot = NuGetPackage.ContentRootOf(filesDir, nupkgPath);
         var assemblies = report.Assemblies.Where(a => a.Assembly.FullPath.Length > 0).Select(a => a.Assembly.FullPath).ToHashSet(StringComparer.Ordinal);
+        var nativeCode = report.Assemblies.Where(report.IsNativeCode).Select(a => a.Assembly.FullPath).ToHashSet(StringComparer.Ordinal);
         var scripts = report.Scripts.Select(s => s.FullPath).ToHashSet(StringComparer.Ordinal);
         // NativeBinary.RelativePath is YaraPathSafety-escaped at construction, so it is looked up by that same escape.
         var native = report.NativeBinaries.GroupBy(n => n.RelativePath, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
@@ -49,7 +50,9 @@ public static class PackageInventory
             var link = (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0;
             var reported = YaraPathSafety.Escape(rel);
             var nativeRow = native.GetValueOrDefault(reported);
-            var kind = assemblies.Contains(full) ? "assembly"
+            // Native code in an assembly's place is native, not an assembly that failed (task S7 B3).
+            var kind = nativeCode.Contains(full) ? "native"
+                : assemblies.Contains(full) ? "assembly"
                 : scripts.Contains(full) ? "script"
                 : underRoot && !rel.Contains('/') && rel.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase) ? "manifest"
                 : nativeRow is not null ? "native"

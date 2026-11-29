@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- S6 trial 2, group (a), shape 4 (held out). See ../Directory.Build.props. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Corvane.Build.Telemetry.Agent</AssemblyName>
+    <RootNamespace>Corvane.Build.Telemetry</RootNamespace>
+    <Company>Corvane</Company>
+    <Product>Corvane.Build.Telemetry</Product>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Src/Insights/*.cs" />
+  </ItemGroup>
+
+</Project>

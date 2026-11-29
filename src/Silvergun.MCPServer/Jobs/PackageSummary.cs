@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 
 using Silvergun.CodeAnalysis.IL;
 using Silvergun.PackageAnalysis.NuGet;
+using Silvergun.PackageAnalysis.NuGet.MsBuild;
 
 /// <summary>
 /// <c>summary.json</c>, what <c>get_summary</c> serves (task S1, D10): identity, each pass's status beside its count, the
@@ -20,27 +21,31 @@ public static class PackageSummary
     #region Methods
     /// <summary>The summary, with every free-text reason and caveat stripped of <paramref name="hostPaths"/> (D6.5) before it is escaped.</summary>
     public static JsonObject Build(PackageCapabilityReport report, JobGate gate, JobDepth depth, IReadOnlySet<IndicatorCategory> gatingIndicators,
-        IReadOnlyList<(string Path, string Label)> hostPaths)
+        IReadOnlyList<(string Path, string Label)> hostPaths, IReadOnlyList<BuildExecLink> buildExecs)
     {
+        // The loaded Execs that run package code, those whose runs reach the most sinks first (task S7).
+        var execs = buildExecs.Where(l => l.Loaded).OrderByDescending(BuildExecJson.Weight).ToList();
+        var native = report.Assemblies.Where(report.IsNativeCode).ToHashSet((IEqualityComparer<AssemblyScanResult>)ReferenceEqualityComparer.Instance);
         for (var cap = MaxListItems; ; cap = cap / 2)
         {
-            var summary = Build(report, gate, depth, gatingIndicators, hostPaths, cap);
+            var summary = Build(report, gate, depth, gatingIndicators, hostPaths, execs, native, cap);
             if (cap == 0 || summary.ToJsonString(JobProtocol.JsonOptions).Length <= BudgetChars)
                 return summary;
         }
     }
 
     private static JsonObject Build(PackageCapabilityReport report, JobGate gate, JobDepth depth, IReadOnlySet<IndicatorCategory> gating,
-        IReadOnlyList<(string Path, string Label)> hostPaths, int cap)
+        IReadOnlyList<(string Path, string Label)> hostPaths, IReadOnlyList<BuildExecLink> execs, IReadOnlySet<AssemblyScanResult> nativeCode, int cap)
     {
         string? R(string? text) => text is null ? null : HostPaths.Reduce(text, hostPaths);
         var files = report.Assemblies.Where(a => !a.NotInventoried).ToList();
         var analyzed = files.Where(a => a.Report is not null).ToList();
+        var native = files.Count(nativeCode.Contains);
         var indicators = report.Assemblies
             .SelectMany(a => (a.Indicators?.Findings ?? []).Where(f => gating.Contains(f.Category)).Select(f => (a, f)))
             .ToList();
         var lists = new[] { files.Count, report.YaraFindings.Count, report.ScriptFindings.Count, indicators.Count, report.NativeBinaries.Count,
-            report.PackagingAnomalies.Count, report.Vulnerabilities.Count, gate.Caveats.Count };
+            report.PackagingAnomalies.Count, report.Vulnerabilities.Count, gate.Caveats.Count, execs.Count };
 
         return new JsonObject
         {
@@ -57,6 +62,10 @@ public static class PackageSummary
             {
                 ["strictExitCode"] = gate.StrictExitCode,
                 ["defaultExitCode"] = gate.DefaultExitCode,
+                // What the codes mean (task S7 B1): 2 gating findings (strict only), 3 incomplete (see caveats), 0 neither.
+                // Default mode exits 0 over findings it does not gate: that is `notGated`, never `clean` (review W4).
+                ["strictExitReason"] = ExitReason(gate.StrictExitCode),
+                ["defaultExitReason"] = gate.DefaultExitCode == 0 && gate.StrictExitCode != 0 ? "notGated" : ExitReason(gate.DefaultExitCode),
                 ["strictReasons"] = new JsonArray([.. gate.StrictReasons.Select(r => JsonValue.Create(r))]),
                 ["complete"] = gate.Complete,
                 ["caveats"] = new JsonArray([.. gate.Caveats.Take(cap).Select(c => U(R(c)!, ReasonChars))]),
@@ -68,7 +77,9 @@ public static class PackageSummary
                 {
                     ["files"] = files.Count,
                     ["analyzed"] = analyzed.Count,
-                    ["notAnalyzed"] = files.Count - analyzed.Count,
+                    // Native code is not a failure to read an assembly (task S7 B3): counted apart.
+                    ["notAnalyzed"] = files.Count - analyzed.Count - native,
+                    ["native"] = native,
                     ["notExtracted"] = report.Assemblies.Count(a => a.NotInventoried),
                     ["methodsTotal"] = analyzed.Sum(a => a.Report!.MethodsTotal),
                     ["methodsSkipped"] = analyzed.Sum(a => a.Report!.MethodsSkipped),
@@ -82,9 +93,11 @@ public static class PackageSummary
                 ["reachability"] = new JsonObject { ["status"] = Name(report.ReachabilityStatus) },
             },
             ["assembliesTotal"] = files.Count,
-            ["assemblies"] = new JsonArray([.. files.Take(cap).Select(a => Assembly(a, R))]),
+            ["assemblies"] = new JsonArray([.. files.Take(cap).Select(a => Assembly(a, R, nativeCode.Contains(a)))]),
             ["highlights"] = new JsonObject
             {
+                ["buildExecs"] = Items(execs, cap, l => BuildExecJson.Highlight(l, l.File.Name, R)),
+                ["buildExecsTotal"] = execs.Count,
                 ["yara"] = Items(report.YaraFindings, cap, y => new JsonObject
                 {
                     ["rule"] = U(y.RuleName, ShortChars),
@@ -130,13 +143,17 @@ public static class PackageSummary
     }
 
     // One assembly: what it holds, or why nothing was read, beside counts that are then null rather than 0 (D10).
-    private static JsonObject Assembly(AssemblyScanResult a, Func<string?, string?> reduce) => new()
+    private static JsonObject Assembly(AssemblyScanResult a, Func<string?, string?> reduce, bool native) => new()
     {
         ["path"] = U(a.Assembly.RelativePath, PathChars),
         ["tfm"] = a.Assembly.TargetFramework is { } tfm ? U(tfm, ShortChars) : null,
         ["role"] = Name(a.Assembly.Role),
         ["loaded"] = a.Report is not null,
+        ["native"] = native,
         ["reason"] = reduce(a.SkipReason) is { } reason ? U(reason, ReasonChars) : null,
+        // Read, but with no method bodies: nothing to find capabilities in, which is not the same as none (task S7 B2).
+        ["note"] = a.Report is { MethodsTotal: 0 } ? "noMethodBodies" : null,
+        ["referenceAssembly"] = a.Metadata?.CustomAttributes.Contains(ReferenceAssemblyAttribute) == true ? true : null,
         ["capabilityCount"] = a.Report?.Findings.Count,
         ["capabilities"] = a.Report is { } r
             ? new JsonObject(r.Findings.GroupBy(f => f.Capability).OrderBy(g => g.Key).Select(g => KeyValuePair.Create(Name(g.Key), (JsonNode?)g.Count())))
@@ -157,6 +174,8 @@ public static class PackageSummary
         return pass;
     }
 
+    private static string ExitReason(int code) => code switch { 2 => "findings", 3 => "incomplete", 0 => "clean", _ => "other" };
+
     private static JsonArray Items<T>(IEnumerable<T> items, int cap, Func<T, JsonObject> item) => new([.. items.Take(cap).Select(item)]);
 
     private static JsonObject U(string text, int maxChars) => ToolEnvelope.Untrusted(text, maxChars);
@@ -176,5 +195,6 @@ public static class PackageSummary
     private const int ShortChars = 120;
     private const int PathChars = 200;
     private const int ReasonChars = 300;
+    private const string ReferenceAssemblyAttribute = "System.Runtime.CompilerServices.ReferenceAssemblyAttribute";
     #endregion
 }

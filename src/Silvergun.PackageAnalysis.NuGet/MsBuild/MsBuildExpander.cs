@@ -151,6 +151,159 @@ public sealed class MsBuildExpander
         return shown.Length > MaxProgramChars ? shown[..MaxProgramChars] : shown;
     }
 
+    /// <summary>
+    /// The word of an expanded command's first command that names what it runs, in the Both reading only (task S7): for
+    /// tests and diagnostics. Run detection uses <see cref="RunTargets"/>, which reads every command in every dialect.
+    /// </summary>
+    public static string? RunTarget(string expandedCommand) =>
+        Commands(expandedCommand, ShellDialect.Both).FirstOrDefault() is { } words ? Target(words) : null;
+
+    /// <summary>
+    /// The word of each command of an expanded command line that names what it runs (task S7): the first word, or, when
+    /// that is the <c>dotnet</c> host, the first word after its <c>exec</c> verb and its options (<c>dotnet X.dll</c>,
+    /// <c>dotnet exec --runtimeconfig a.json X.dll</c>). Every command of a chain counts (<c>&amp;&amp;</c>, <c>||</c>,
+    /// <c>&amp;</c>, <c>|</c>, <c>;</c>, a line break), so a decoy first command cannot hide the second (review C4). Exec
+    /// runs the line under cmd on Windows and sh elsewhere, which quote and escape differently, so the line is read as
+    /// each and the targets are their union (review round 3, C2). A command that merely names a file never runs it here.
+    /// </summary>
+    public static IEnumerable<string> RunTargets(string expandedCommand) =>
+        new[] { ShellDialect.Both, ShellDialect.Cmd, ShellDialect.Sh }
+            .SelectMany(d => Commands(expandedCommand, d).Select(Target).OfType<string>()).Distinct(StringComparer.Ordinal);
+
+    private static string? Target(List<string> words)
+    {
+        if (words.Count == 0 || HostName(words[0]) != "dotnet")
+            return words.Count > 0 ? words[0] : null;
+        var i = 1;
+        if (i < words.Count && words[i].Equals("exec", StringComparison.OrdinalIgnoreCase))
+            i++;
+        while (i < words.Count && words[i].StartsWith('-'))
+            i += dotnetValueOptions.Contains(words[i]) ? 2 : 1;
+        return i < words.Count ? words[i] : null;
+    }
+
+    // The words of each command, quotes removed: split at unquoted whitespace, a command ended by an unquoted chain
+    // operator or line break. A redirect (`>`, `>>`, `2>`, `<`, `>&1`, `2>&1`) removes only its own file word, as cmd and sh
+    // do, so `dotnet >nul tools/x.dll` still runs x.dll (review round 2, W-B). The dialect decides quoting and escapes:
+    // cmd quotes with `"` only and escapes with `^`; sh quotes with `'` and `"`, escapes with `\` and starts a command at a
+    // backquote or `$(`; Both is the reading of either quote and `^`. Linear in the line, with no cap on words or commands
+    // (review round 3, W2: a cap would let filler hide the run); only a word's length is bounded.
+    private static List<List<string>> Commands(string line, ShellDialect dialect)
+    {
+        var commands = new List<List<string>>();
+        var words = new List<string>();
+        var word = new StringBuilder();
+        var quote = '\0';
+        var quoted = false;
+        var redirectFile = false;
+        void EndWord()
+        {
+            if (word.Length > 0 || quoted)
+            {
+                if (redirectFile)
+                    redirectFile = false;
+                else
+                    words.Add(word.ToString());
+            }
+            word.Clear();
+            quoted = false;
+        }
+        void EndCommand()
+        {
+            EndWord();
+            if (words.Count > 0)
+                commands.Add(words);
+            words = [];
+            redirectFile = false;
+        }
+        var sh = dialect == ShellDialect.Sh;
+        // sh runs a substitution inside "…" too: read its body as a command, then resume the quote (review round 3, tests).
+        var resume = '\0';
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (sh && resume != '\0' && quote == '\0' && (c == ')' || c == '`'))
+            {
+                EndCommand();
+                (quote, resume) = (resume, '\0');
+            }
+            else if (sh && quote == '"' && (c == '`' || (c == '$' && i + 1 < line.Length && line[i + 1] == '(')))
+            {
+                EndCommand();
+                (quote, resume) = ('\0', '"');
+                if (c == '$')
+                    i++;
+            }
+            else if (quote != '\0')
+            {
+                if (c == quote)
+                    quote = '\0';
+                else if (sh && quote == '"' && c == '\\' && i + 1 < line.Length)
+                    Append(line[++i]);
+                else
+                    Append(c);
+            }
+            else if (c == '"' || (c == '\'' && dialect != ShellDialect.Cmd))
+                (quote, quoted) = (c, true);
+            else if (c == '^' && !sh && i + 1 < line.Length)
+                Append(line[++i]);
+            // The Sh reading eats `\`, so it cannot resolve a Windows path (`tools\x.dll`); the Both and Cmd readings do, and
+            // the union keeps theirs. Do not drop a reading from the union to "fix" this.
+            else if (c == '\\' && sh && i + 1 < line.Length)
+                Append(line[++i]);
+            else if (sh && (c == '`' || (c == '$' && i + 1 < line.Length && line[i + 1] == '(')))
+            {
+                // A command substitution runs a command of its own.
+                EndCommand();
+                if (c == '$')
+                    i++;
+            }
+            else if (c is '<' or '>')
+            {
+                // A bare stream number before it (`2>`) is part of the redirect, not a word.
+                if (!quoted && word.Length > 0 && word.ToString().All(char.IsAsciiDigit))
+                    word.Clear();
+                EndWord();
+                while (i + 1 < line.Length && line[i + 1] is '>' or '<')
+                    i++;
+                // `>&1` names a stream, not a file; `>&` must not read as a chain operator.
+                if (i + 1 < line.Length && line[i + 1] == '&')
+                {
+                    i++;
+                    while (i + 1 < line.Length && char.IsAsciiDigit(line[i + 1]))
+                        i++;
+                }
+                else
+                    redirectFile = true;
+            }
+            else if (c is '&' or '|' or ';' or '\n' or '\r' || (sh && c == ')'))
+                EndCommand();
+            else if (char.IsWhiteSpace(c))
+                EndWord();
+            else
+                Append(c);
+        }
+        EndCommand();
+        return commands;
+
+        void Append(char c)
+        {
+            if (word.Length < MaxRunWordChars)
+                word.Append(c);
+        }
+    }
+
+    // A program word's file name, lower case, without .exe: `{dotnet}/dotnet.exe`, `"dotnet"` and a bare `$(DOTNET_HOST_PATH)`
+    // (the Dotnet anchor alone, review W1) are all `dotnet`.
+    private static string HostName(string word)
+    {
+        var t = word.Trim();
+        if (t.Length > 2 && t[0] == Mark && t[^1] == Mark && t[1..^1].Equals(nameof(MsBuildAnchor.Dotnet), StringComparison.OrdinalIgnoreCase))
+            return "dotnet";
+        var name = t[(t.LastIndexOfAny(['/', '\\', Mark]) + 1)..].ToLowerInvariant();
+        return name.EndsWith(".exe", StringComparison.Ordinal) ? name[..^4] : name;
+    }
+
     /// <summary><paramref name="expanded"/> with each anchor shown as <c>{name}</c>, for display and text matching.</summary>
     public static string Shown(string expanded)
     {
@@ -555,6 +708,9 @@ public sealed class MsBuildExpander
         public bool Unresolved { get; set; }
         public bool Cut { get; set; }
     }
+
+    // How a command line is read: as cmd.exe does, as /bin/sh does, or with either's quotes and cmd's caret (task S7).
+    private enum ShellDialect { Both, Cmd, Sh }
     #endregion
 
     #region Fields
@@ -573,6 +729,11 @@ public sealed class MsBuildExpander
     private const string GapText = "$(?)";
     // Brackets an anchor inside an expanded value; package text never carries it (Sanitize).
     private const char Mark = (char)0xE000;
+    private const int MaxRunWordChars = 4_096;
+
+    // The dotnet host's options that take a value (dotnet exec --help, .NET 10).
+    private static readonly IReadOnlySet<string> dotnetValueOptions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "--runtimeconfig", "--depsfile", "--additionalprobingpath", "--additional-deps", "--fx-version", "--roll-forward", "--roll-forward-on-no-candidate-fx" };
 
     private readonly IReadOnlyDictionary<string, List<(string Value, string File)>> properties;
     private readonly IReadOnlyDictionary<string, List<(string Value, string File)>> items;

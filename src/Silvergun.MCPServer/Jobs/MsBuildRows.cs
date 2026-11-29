@@ -9,6 +9,12 @@ using Silvergun.PackageAnalysis.NuGet;
 using Silvergun.PackageAnalysis.NuGet.MsBuild;
 
 /// <summary>
+/// The job's MSBuild pass (task S4) joined to its IL pass (task S7): the facts and the <c>Exec</c>s that run package code,
+/// or the name of the fault that cost the pass (<paramref name="Failure"/>), with no facts and no links.
+/// </summary>
+public sealed record MsBuildOutcome(MsBuildIntegration? Integration, IReadOnlyList<BuildExecLink> Links, string? Failure);
+
+/// <summary>
 /// The MSBuild row file (task S4, <c>get_build_integration</c>), from <see cref="MsBuildAnalysis"/> in the job child: per
 /// package <c>.targets</c>/<c>.props</c> file, one <c>file</c> row (how it is loaded, whether it was parsed), then its
 /// <c>target</c>, <c>exec</c>, <c>write</c>, <c>usingTask</c>, <c>import</c> and <c>property</c> rows. Every package string is
@@ -17,30 +23,48 @@ using Silvergun.PackageAnalysis.NuGet.MsBuild;
 public static class MsBuildRows
 {
     #region Methods
-    /// <summary>Analyses and writes the rows; returns the index entry, with the pass.</summary>
-    public static JsonObject Write(string dir, PackageCapabilityReport report, string contentRoot, IEnumerable<string> packageFiles, PackagePaths paths)
+    /// <summary>
+    /// Runs the MSBuild pass and joins it to the IL pass (task S7), once per job, before the summary and the rows. A fault
+    /// costs the pass, never the job: the outcome then carries its name and no facts.
+    /// </summary>
+    public static MsBuildOutcome Analyze(PackageCapabilityReport report, string contentRoot, IEnumerable<string> packageFiles)
     {
-        using var writer = new RowWriter(dir, JobProtocol.MsBuildFile);
-        MsBuildIntegration integration;
         try
         {
-            integration = MsBuildAnalysis.Analyze(report.Package.Id, contentRoot, report.Scripts, packageFiles);
+            var integration = MsBuildAnalysis.Analyze(report.Package.Id, contentRoot, report.Scripts, packageFiles);
+            return new(integration, BuildExecLinks.Of(integration, report), null);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // A fault in the pass costs the pass, never the job: the list is empty and says why.
+            return new(null, [], ex.GetType().Name);
+        }
+    }
+
+    /// <summary>Writes the rows of <paramref name="outcome"/>; returns the index entry, with the pass.</summary>
+    public static JsonObject Write(string dir, PackageCapabilityReport report, MsBuildOutcome outcome, PackagePaths paths, IReadOnlyList<(string Path, string Label)> hostPaths)
+    {
+        string? Reduce(string? text) => text is null ? null : HostPaths.Reduce(text, hostPaths);
+        using var writer = new RowWriter(dir, JobProtocol.MsBuildFile);
+        if (outcome.Integration is not { } integration)
+        {
+            // The list is empty and says why.
             writer.Commit();
             var failed = writer.Index();
-            failed["pass"] = new JsonObject { ["status"] = "failed", ["reason"] = U($"the MSBuild pass failed ({ex.GetType().Name})", ShortChars) };
+            failed["pass"] = new JsonObject { ["status"] = "failed", ["reason"] = U($"the MSBuild pass failed ({outcome.Failure})", ShortChars) };
             return failed;
         }
         var reported = report.Scripts.ToDictionary(s => s.FullPath, s => s.RelativePath, StringComparer.Ordinal);
         JsonObject Served(string full) => paths.OfFile(full) is { } served ? new JsonObject { ["untrusted"] = served } : U(reported.GetValueOrDefault(full) ?? "<unlisted>", PathChars);
+        var links = outcome.Links.ToDictionary(l => l.Exec, (IEqualityComparer<MsBuildExecFact>)ReferenceEqualityComparer.Instance);
 
-        foreach (var row in integration.Files.SelectMany(f => Rows(f, Served)))
+        foreach (var row in integration.Files.SelectMany(f => Rows(f, Served, links, Reduce)))
         {
             var full = Of(row);
-            if (!writer.Add(PackageFindings.WithPath(row, "file", paths.OfFile(full), reported.GetValueOrDefault(full) ?? "<unlisted>"), filterKeys))
+            var whole = PackageFindings.WithPath(row, "file", paths.OfFile(full), reported.GetValueOrDefault(full) ?? "<unlisted>");
+            // An exec row too big whole loses its runs' call lists first, before any fit would cut its command (review C3).
+            if (whole["runs"] is not null && whole.ToJsonString(JobProtocol.JsonOptions).Length > RowWriter.MaxRowChars)
+                BuildExecJson.Brief(whole);
+            if (!writer.Add(whole, filterKeys, BuildExecJson.Brief))
                 break;
         }
         writer.Commit();
@@ -67,6 +91,7 @@ public static class MsBuildRows
             ["outsideOutputWrites"] = t.OutsideOutputWrites,
             ["unknownDestinationWrites"] = t.UnknownDestinationWrites,
             ["packageFileExecs"] = t.PackageFileExecs,
+            ["execsRunningPackageCode"] = outcome.Links.Count,
             ["inlineTasks"] = t.InlineTasks,
             ["loaded"] = new JsonObject
             {
@@ -74,13 +99,15 @@ public static class MsBuildRows
                 ["outsideOutputWrites"] = t.LoadedOutsideOutputWrites,
                 ["unknownDestinationWrites"] = t.LoadedUnknownDestinationWrites,
                 ["packageFileExecs"] = t.LoadedPackageFileExecs,
+                ["execsRunningPackageCode"] = outcome.Links.Count(l => l.Loaded),
                 ["inlineTasks"] = t.LoadedInlineTasks,
             },
         };
         return entry;
     }
 
-    private static IEnumerable<JsonObject> Rows(MsBuildFileFacts f, Func<string, JsonObject> served)
+    private static IEnumerable<JsonObject> Rows(MsBuildFileFacts f, Func<string, JsonObject> served, IReadOnlyDictionary<MsBuildExecFact, BuildExecLink> links,
+        Func<string?, string?> reduce)
     {
         JsonObject Row(string type, int line) => new() { [FileKey] = f.FullPath, ["type"] = type, ["line"] = line };
         JsonArray Files(IReadOnlyList<string> files) => new([.. files.Take(MaxList).Select(p => (JsonNode)served(p))]);
@@ -126,6 +153,11 @@ public static class MsBuildRows
             row["packageFilesTotal"] = e.PackageFiles.Count;
             row["agentConfigMentioned"] = Tokens(e.AgentConfigMentioned);
             row["unresolved"] = e.Unresolved;
+            if (links.TryGetValue(e, out var link))
+            {
+                row["runs"] = new JsonArray([.. BuildExecJson.Shown(link, MaxList).Select(r => (JsonNode)BuildExecJson.Run(r, served(r.FullPath), reduce))]);
+                row["runsTotal"] = link.Runs.Count;
+            }
             yield return row;
         }
 

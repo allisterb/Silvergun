@@ -249,9 +249,10 @@ public sealed class BuildToolsTests(BuildFixture fixture)
         // AGENTS.md write; the auto file's Exec of Tool.dll; the inline tasks of the auto file and the orphan. The orphan is not loaded.
         // Unknown destinations (S4 review round 2, S1): only the orphan's Delete of 264 paths, cut past the destination cap,
         // so its outsideOutput is null; every auto-file write resolves ($(TEMP), project, $(SkillDir), $(OutputPath), solution).
+        // Task S7: the auto file's Exec runs Tool.dll, so it is also an Exec running package code.
         var expected = JsonNode.Parse("""
-            {"agentConfigWrites":4,"outsideOutputWrites":5,"unknownDestinationWrites":1,"packageFileExecs":1,"inlineTasks":2,
-             "loaded":{"agentConfigWrites":3,"outsideOutputWrites":4,"unknownDestinationWrites":0,"packageFileExecs":1,"inlineTasks":1}}
+            {"agentConfigWrites":4,"outsideOutputWrites":5,"unknownDestinationWrites":1,"packageFileExecs":1,"execsRunningPackageCode":1,"inlineTasks":2,
+             "loaded":{"agentConfigWrites":3,"outsideOutputWrites":4,"unknownDestinationWrites":0,"packageFileExecs":1,"execsRunningPackageCode":1,"inlineTasks":1}}
             """);
 
         var totals = Index()["msbuild"]!["totals"];

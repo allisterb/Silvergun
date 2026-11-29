@@ -16,6 +16,9 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Silvergun.CLI\Silvergun.CLI.csproj" />
     <ProjectReference Include="..\..\src\Silvergun.MCPServer\Silvergun.MCPServer.csproj" />
+    <!-- Task S7: the entry-point closure fixture (an Exe), copied here so S7Fixtures can pack its dll into a .nupkg that a job
+         analyzes. Located by path; never loaded or run by this host. -->
+    <ProjectReference Include="..\Silvergun.CodeAnalysis.IL.Tests.EntryPointFixture\Silvergun.CodeAnalysis.IL.Tests.EntryPointFixture.csproj" />
   </ItemGroup>
 
   <ItemGroup>

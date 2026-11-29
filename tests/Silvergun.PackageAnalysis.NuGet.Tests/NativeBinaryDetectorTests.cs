@@ -69,7 +69,7 @@ public sealed class NativeBinaryDetectorTests
         using var stream = File.OpenRead(typeof(Shapes).Assembly.Location);
 
         Assert.Equal(
-            new NativeBinaryHeader(NativeBinaryFormat.PE, NativeBinaryKind.SharedLibrary, "x86", NativeBinaryCode.ILOnly),
+            new NativeBinaryHeader(NativeBinaryFormat.PE, NativeBinaryKind.SharedLibrary, "x86", NativeBinaryCode.ILOnly, ClrHeader: true),
             NativeBinaryDetector.Detect(stream));
     }
 
@@ -99,7 +99,7 @@ public sealed class NativeBinaryDetectorTests
         var bytes = ManagedPe.Patch(flags: CorStrongNameSigned, managedNativeHeader: (0, 0));
 
         Assert.Equal(
-            new NativeBinaryHeader(NativeBinaryFormat.PE, NativeBinaryKind.SharedLibrary, "x86", NativeBinaryCode.MixedMode),
+            new NativeBinaryHeader(NativeBinaryFormat.PE, NativeBinaryKind.SharedLibrary, "x86", NativeBinaryCode.MixedMode, ClrHeader: true),
             Detect(bytes));
     }
 
@@ -133,7 +133,7 @@ public sealed class NativeBinaryDetectorTests
     {
         var header = Detect(Pe(machine, CharDll | CharExecutable, pe32Plus, corFlags));
 
-        Assert.Equal(new NativeBinaryHeader(NativeBinaryFormat.PE, NativeBinaryKind.SharedLibrary, arch, NativeBinaryCode.Native), header);
+        Assert.Equal(new NativeBinaryHeader(NativeBinaryFormat.PE, NativeBinaryKind.SharedLibrary, arch, NativeBinaryCode.Native, ClrHeader: true), header);
     }
 
     // "MZ" followed by something that is not a PE: the magic matched, the header did not parse.
