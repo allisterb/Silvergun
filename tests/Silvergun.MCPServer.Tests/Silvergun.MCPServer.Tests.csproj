@@ -19,6 +19,9 @@
     <!-- Task S7: the entry-point closure fixture (an Exe), copied here so S7Fixtures can pack its dll into a .nupkg that a job
          analyzes. Located by path; never loaded or run by this host. -->
     <ProjectReference Include="..\Silvergun.CodeAnalysis.IL.Tests.EntryPointFixture\Silvergun.CodeAnalysis.IL.Tests.EntryPointFixture.csproj" />
+    <!-- Task S8: the static-field and guard fixture (an Exe), packed by S8Fixtures as a build-time Exec's program. Located by
+         path; never loaded or run by this host. -->
+    <ProjectReference Include="..\Silvergun.CodeAnalysis.IL.Tests.StaticFieldFixture\Silvergun.CodeAnalysis.IL.Tests.StaticFieldFixture.csproj" />
   </ItemGroup>
 
   <ItemGroup>

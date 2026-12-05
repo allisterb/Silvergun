@@ -59,6 +59,8 @@ public static class Program
             return R3Measure.Execute(args);
         if (args.Length > 0 && string.Equals(args[0], SsaJoinChild.Verb, StringComparison.Ordinal))
             return SsaJoinChild.Execute(args);
+        if (args.Length > 0 && string.Equals(args[0], BuildExecMeasure.Verb, StringComparison.Ordinal))
+            return BuildExecMeasure.Execute(args);
 
         try
         {
@@ -78,6 +80,8 @@ public static class Program
                 return RunSsa(args);
             if (args.Contains(LeversFlag))
                 return RunLevers(args);
+            if (args.Contains(BuildExecMeasure.Flag))
+                return RunBuildExec(args);
 
             var options = Parse(args);
             var manifest = CorpusManifest.Load(options.Manifest, options.Take);
@@ -295,6 +299,25 @@ public static class Program
         }
         Console.WriteLine("SSA every folder additive, repeatable and within bounds");
         return 0;
+    }
+
+    // --build-exec (task S8 §2, ADR 0040): offline, one child per cached package; every manifest entry unless --take is given.
+    // Exit 0: no package gates; 5: some do; 3: entries not cached; 1: some child failed.
+    private static int RunBuildExec(string[] args)
+    {
+        var common = Parse(args);
+        if (Array.IndexOf(args, "--take") < 0)
+            common = common with { Take = 0 };
+        var manifest = CorpusManifest.Load(common.Manifest, common.Take);
+        Console.WriteLine($"manifest {manifest.Path}");
+        Console.WriteLine($"manifest-hash {manifest.Hash} ({manifest.Entries.Count} package(s))");
+        Console.WriteLine($"cache {DisplayPath(common.CacheRoot)} (read only)");
+        var (paths, gating, notCached, failed) = BuildExecMeasure.Run(manifest, common.CacheRoot, HarnessExecutable(), common.ChildTimeout,
+            common.OutputDirectory, DateOf(args), Console.Out);
+        foreach (var path in paths)
+            Console.WriteLine($"wrote {path}");
+        Console.WriteLine($"gating {gating}; not cached {notCached}; failed {failed}");
+        return gating > 0 ? BuildExecGatesExitCode : notCached > 0 ? NotComparableExitCode : failed > 0 ? 1 : 0;
     }
 
     // --levers (recall-levers-1, L2): offline like --ssa, results cached per package in --results, batched by --max-packages and
@@ -597,6 +620,9 @@ public static class Program
 
     private const int DefaultReachabilityTimeoutSeconds = 600;
 
+    /// <summary><c>--build-exec</c> wrote its report, and some package gates on <c>buildExec</c> (task S8).</summary>
+    public const int BuildExecGatesExitCode = 5;
+
     /// <summary><c>--reachability</c> wrote its report, but the population is not comparable, so it carries no verdict.</summary>
     public const int NotComparableExitCode = 3;
 
@@ -682,6 +708,14 @@ public static class Program
           -constant-sinks TSVs into --out. The -constant-sinks.tsv is --ssa's format and rule: diff it against a committed one to
           see what folding moved. Counts and names only, no verdict. Exit 4 after writing them when a package has no report; 3
           when an entry is not cached.
+
+          <harness> --build-exec [--date <yyyy-MM-dd>] [common options]
+          <harness> build-exec <nupkg>        (child mode - one package, one process)
+
+          Build-time Exec gate (docs/agent/tasks/mcp-s8-review-guidance.md §2, ADR 0040). OFFLINE (--take defaults to 0).
+          Per cached package, in a child: the package scan (no YARA), the MSBuild pass and BuildExecLinks, as the MCP job runs
+          them. Writes build-exec-gate-<manifest>-<date>.tsv and .md into --out. Exit 5 when some package gates, 3 when an
+          entry is not cached, 1 when a child failed, else 0.
 
           <harness> r3-measure <nupkg> <out-dir> [--timeout <seconds>]
 

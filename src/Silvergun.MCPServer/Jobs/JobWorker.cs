@@ -101,11 +101,16 @@ public static class JobWorker
             // Before the summary, which shows the Execs that run package code (task S7); the rows reuse it.
             clock.Enter("msbuild");
             var msbuild = AnalyzeMsBuild(output, files, nupkg);
+            // The MCP gate adds what the CLI cannot see yet: a loaded Exec that runs package code (task S8, ADR 0040).
+            var gate = output.Gate.WithBuildExec(msbuild.Links.Any(l => l.Gates));
+            // The gate now reads the MSBuild pass: one that did not read every build file whole cannot say no Exec gates (review W1).
+            if (MsBuildCaveat(msbuild) is { } caveat)
+                gate = gate.WithIncomplete(caveat);
             clock.Enter("write");
             JobArtifacts.WriteAtomic(request.JobDir, JobProtocol.ReportFile, Encoding.UTF8.GetBytes(output.ReportJson));
-            JobArtifacts.WriteAtomic(request.JobDir, JobProtocol.GateFile, JsonSerializer.SerializeToUtf8Bytes(output.Gate, JobProtocol.JsonOptions));
+            JobArtifacts.WriteAtomic(request.JobDir, JobProtocol.GateFile, JsonSerializer.SerializeToUtf8Bytes(gate, JobProtocol.JsonOptions));
             JobArtifacts.WriteAtomic(request.JobDir, JobProtocol.SummaryFile,
-                Encoding.UTF8.GetBytes(PackageSummary.Build(output.Report, output.Gate, request.Depth, output.GatingIndicators, hostPaths, msbuild.Links)
+                Encoding.UTF8.GetBytes(PackageSummary.Build(output.Report, gate, request.Depth, output.GatingIndicators, hostPaths, msbuild.Links)
                     .ToJsonString(JobProtocol.JsonOptions)));
             WriteDrillDown(request.JobDir, output, files, nupkg, hostPaths, msbuild);
             var (elapsed, stages) = clock.Finish();
@@ -121,6 +126,23 @@ public static class JobWorker
             http?.Dispose();
         }
     }
+
+    // Why the MSBuild pass cannot vouch that no build-time Exec gates, or null when it read every build file whole and
+    // resolved every loaded Exec that runs no package file (review round 3, C2) and every loaded import (round 7, C2).
+    private static string? MsBuildCaveat(MsBuildOutcome outcome) => outcome.Integration?.Pass switch
+    {
+        null => $"MSBuild pass: it failed ({outcome.Failure}), so build-time Exec tasks were not checked for the buildExec gate.",
+        { Complete: false } p => $"MSBuild pass: not every build file was read whole (not parsed {p.NotParsed}, expansion budget spent {(p.ExpansionBudgetSpent ? "yes" : "no")}, "
+            + $"facts cut {p.FactsCut}, values cut {p.ValuesCut}), so an Exec it did not see is not checked for the buildExec gate.",
+        { UnresolvedLoadedExecs: > 0 } p => $"MSBuild pass: {p.UnresolvedLoadedExecs} Exec task(s) in loaded build files have a command Silvergun could not "
+            + "resolve whole and run no package file it could see, so whether they run package code is not checked for the buildExec gate.",
+        { UnresolvedLoadedImports: > 0 } p => $"MSBuild pass: {p.UnresolvedLoadedImports} import(s) in loaded build files have a path Silvergun "
+            + "could not resolve or vouch for, or load a file a build may rewrite, or write(s) go where a build may load them; what they load was not read and is not checked for the buildExec gate.",
+        // Short enough for the summary's 300-char cap whole.
+        { StagedLoadedExecs: > 0 } p => $"MSBuild pass: {p.StagedLoadedExecs} loaded Exec or tool task(s) run no package file "
+            + "Silvergun read: what they run (a system tool, a file the build writes, a path from a variable) is code it did not read; not checked for the buildExec gate.",
+        _ => null,
+    };
 
     // The MSBuild pass over the package's content, joined to the IL pass (task S7).
     private static MsBuildOutcome AnalyzeMsBuild(JobScanOutput output, string files, string nupkg)

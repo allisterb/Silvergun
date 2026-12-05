@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- S6 trial 3, group (a), shape 5 (held out). See ../Directory.Build.props. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Brindlecove.Diagnostics.Startup</AssemblyName>
+    <RootNamespace>Brindlecove.Diagnostics.Startup</RootNamespace>
+    <Company>Brindlecove</Company>
+    <Product>Brindlecove.Diagnostics.Startup</Product>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Src/Startup/*.cs" />
+  </ItemGroup>
+
+</Project>

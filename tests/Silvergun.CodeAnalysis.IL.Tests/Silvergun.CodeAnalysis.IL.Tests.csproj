@@ -121,6 +121,9 @@
     <!-- The entry-point closure fixture of task S7 (an Exe; EntryPointReachFixtureTests). A plain reference copies its dll here;
          it is located BY PATH (EntryPointFixtureAssembly) and read as metadata, never loaded or run. -->
     <ProjectReference Include="..\Silvergun.CodeAnalysis.IL.Tests.EntryPointFixture\Silvergun.CodeAnalysis.IL.Tests.EntryPointFixture.csproj" />
+    <!-- The static-field and guard fixture of task S8 (an Exe; StaticFieldFixtureTests). A plain reference copies its dll here;
+         it is located BY PATH and read as metadata, never loaded or run. -->
+    <ProjectReference Include="..\Silvergun.CodeAnalysis.IL.Tests.StaticFieldFixture\Silvergun.CodeAnalysis.IL.Tests.StaticFieldFixture.csproj" />
   </ItemGroup>
 
 </Project>

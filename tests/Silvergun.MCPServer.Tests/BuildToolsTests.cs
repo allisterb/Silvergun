@@ -250,8 +250,11 @@ public sealed class BuildToolsTests(BuildFixture fixture)
         // Unknown destinations (S4 review round 2, S1): only the orphan's Delete of 264 paths, cut past the destination cap,
         // so its outsideOutput is null; every auto-file write resolves ($(TEMP), project, $(SkillDir), $(OutputPath), solution).
         // Task S7: the auto file's Exec runs Tool.dll, so it is also an Exec running package code.
+        // Task S8 added gatingExecs (spec §2). ADR 0040 round 3 (user decision) changed it from 0 to 1: the auto file is loaded
+        // and its Exec runs Tool.dll, and any package code a loaded Exec runs gates, though Tool.dll is a library that
+        // reaches nothing (round 1 gated only a run reaching a sink or not fully read).
         var expected = JsonNode.Parse("""
-            {"agentConfigWrites":4,"outsideOutputWrites":5,"unknownDestinationWrites":1,"packageFileExecs":1,"execsRunningPackageCode":1,"inlineTasks":2,
+            {"agentConfigWrites":4,"outsideOutputWrites":5,"unknownDestinationWrites":1,"packageFileExecs":1,"execsRunningPackageCode":1,"gatingExecs":1,"inlineTasks":2,
              "loaded":{"agentConfigWrites":3,"outsideOutputWrites":4,"unknownDestinationWrites":0,"packageFileExecs":1,"execsRunningPackageCode":1,"inlineTasks":1}}
             """);
 

@@ -72,12 +72,17 @@ public sealed class S7JobTests(S7Fixture fixture)
         Assert.False(run.ContainsKey("capabilities"));
     }
 
+    // S8 review round 5 (rule change: a named package file counts as run) flipped this (was ..._HasNoRuns_ButStillNamesIt,
+    // with no `runs` key): the copy row runs Agent.dll, and its file is loaded, so it gates.
     [Fact]
-    public void ACommandThatOnlyNamesTheExe_HasNoRuns_ButStillNamesIt()
+    public void ACommandThatOnlyNamesTheExe_RunsIt_AndStillNamesIt()
     {
         var exec = ExecRow(r => Drill.U(r, "command")!.StartsWith("copy", StringComparison.Ordinal)).AsObject();
 
-        Assert.False(exec.ContainsKey("runs"));
+        var run = Assert.Single(exec["runs"]!.AsArray())!;
+        Assert.Equal(S7Fixtures.AgentDll, Drill.U(run, "assembly"));
+        Assert.Equal(1, exec["runsTotal"]!.GetValue<int>());
+        Assert.True(exec["gates"]!.GetValue<bool>());
         Assert.Equal([S7Fixtures.AgentDll], exec["packageFiles"]!.AsArray().Select(f => Drill.Str(f!["untrusted"])));
     }
 
@@ -95,8 +100,9 @@ public sealed class S7JobTests(S7Fixture fixture)
     {
         var totals = JsonNode.Parse(File.ReadAllText(Path.Combine(fixture.EntryDir, JobProtocol.IndexFile)))!["msbuild"]!["totals"]!;
 
-        Assert.Equal(3, totals["execsRunningPackageCode"]!.GetValue<int>());
-        Assert.Equal(2, totals["loaded"]!["execsRunningPackageCode"]!.GetValue<int>());
+        // S8 review round 5 changed 3 and 2 to 4 and 3: the auto file's copy of Agent.dll now runs it.
+        Assert.Equal(4, totals["execsRunningPackageCode"]!.GetValue<int>());
+        Assert.Equal(3, totals["loaded"]!["execsRunningPackageCode"]!.GetValue<int>());
     }
 
     [Fact]
@@ -106,7 +112,8 @@ public sealed class S7JobTests(S7Fixture fixture)
 
         var expected = fixture.Rows(r => Drill.Str(r["type"]) is "exec" or "file");
         Drill.SameRows(expected, rows, "get_build_integration type exec");
-        Assert.Equal(3, rows.Count(r => r is JsonObject o && o.ContainsKey("runs")));
+        // S8 review round 5 changed 3 to 4: the copy row runs Agent.dll now.
+        Assert.Equal(4, rows.Count(r => r is JsonObject o && o.ContainsKey("runs")));
     }
     #endregion
 
@@ -119,10 +126,14 @@ public sealed class S7JobTests(S7Fixture fixture)
         var highlights = fixture.Summary()["highlights"]!;
 
         var execs = highlights["buildExecs"]!.AsArray();
-        Assert.Equal(2, highlights["buildExecsTotal"]!.GetValue<int>());
-        Assert.Equal(2, execs.Count);
+        // S8 review round 5 changed 2 to 3: the copy of Agent.dll now runs it, a second highlight of the same Exe, which
+        // weighs as much as the dotnet exec one (their order between them is not pinned).
+        Assert.Equal(3, highlights["buildExecsTotal"]!.GetValue<int>());
+        Assert.Equal(3, execs.Count);
         Assert.All(execs, e => Assert.Equal(S7Fixtures.AutoFile, Drill.U(e, "file")));
         Assert.All(execs, e => Assert.Equal(1, e!["runsTotal"]!.GetValue<int>()));
+        Assert.All(execs.Skip(1), e => Assert.Equal(S7Fixtures.AgentDll, Drill.U(Assert.Single(e!["runs"]!.AsArray()), "assembly")));
+        Assert.All(execs.Skip(1), e => Assert.Equal("Collect", Drill.U(e, "target")));
 
         var exe = execs[1]!;
         Assert.Equal("Collect", Drill.U(exe, "target"));
@@ -231,13 +242,22 @@ public sealed class S7JobTests(S7Fixture fixture)
             }
         }
 
-        var result = Drill.Checked(await client.CallToolAsync(ToolNames.GetBuildIntegration,
-            new Dictionary<string, object?> { ["jobId"] = jobId, ["type"] = "exec" }, cancellationToken: cts.Token));
+        // S8 review round 5: the copy row now runs Agent.dll too, so the exec rows can take more than one page: page them all.
+        var served = new List<JsonNode>();
+        string? cursor = null;
+        do
+        {
+            var arguments = new Dictionary<string, object?> { ["jobId"] = jobId, ["type"] = "exec" };
+            if (cursor is not null)
+                arguments["cursor"] = cursor;
+            var s = Drill.S(Drill.Checked(await client.CallToolAsync(ToolNames.GetBuildIntegration, arguments, cancellationToken: cts.Token)));
+            served.AddRange(s.GetProperty("rows").EnumerateArray().Select(r => JsonNode.Parse(r.GetRawText())!));
+            cursor = s.GetProperty("truncated").GetBoolean() ? s.GetProperty("next").GetString() : null;
+        }
+        while (cursor is not null);
         var summary = Drill.Checked(await client.CallToolAsync(ToolNames.GetSummary, new Dictionary<string, object?> { ["jobId"] = jobId }, cancellationToken: cts.Token));
 
-        var s = Drill.S(result);
-        Assert.False(s.GetProperty("truncated").GetBoolean());
-        AssertSameExecRows(s.GetProperty("rows"));
+        AssertSameExecRows(served);
         Assert.True(JsonNode.DeepEquals(fixture.Summary()["highlights"]!["buildExecs"],
             JsonNode.Parse(Drill.S(summary).GetProperty("summary").GetProperty("highlights").GetProperty("buildExecs").GetRawText())));
     }
@@ -253,13 +273,24 @@ public sealed class S7JobTests(S7Fixture fixture)
         var done = await rpc.WaitToEndAsync(analyzed.Str("jobId")!);
         Assert.True(done.Status == "Succeeded", done.Text);
 
-        var page = await rpc.CallAsync(ToolNames.GetBuildIntegration, new JsonObject { ["jobId"] = analyzed.Str("jobId"), ["type"] = "exec" });
+        // S8 review round 5: the exec rows can take more than one page now (see the SDK client test): page them all.
+        var served = new List<JsonNode>();
+        string? cursor = null;
+        do
+        {
+            var arguments = new JsonObject { ["jobId"] = analyzed.Str("jobId"), ["type"] = "exec" };
+            if (cursor is not null)
+                arguments["cursor"] = cursor;
+            var page = await rpc.CallAsync(ToolNames.GetBuildIntegration, arguments);
+            Assert.False(page.IsError, page.Text);
+            Assert.True(page.Text.All(c => c < 0x80), "the get_build_integration text block is not ASCII");
+            served.AddRange(page.S.GetProperty("rows").EnumerateArray().Select(r => JsonNode.Parse(r.GetRawText())!));
+            cursor = page.S.GetProperty("truncated").GetBoolean() ? page.S.GetProperty("next").GetString() : null;
+        }
+        while (cursor is not null);
         var summary = await rpc.CallAsync(ToolNames.GetSummary, new JsonObject { ["jobId"] = analyzed.Str("jobId") });
 
-        Assert.False(page.IsError, page.Text);
-        Assert.True(page.Text.All(c => c < 0x80), "the get_build_integration text block is not ASCII");
-        Assert.False(page.S.GetProperty("truncated").GetBoolean());
-        AssertSameExecRows(page.S.GetProperty("rows"));
+        AssertSameExecRows(served);
         Assert.True(JsonNode.DeepEquals(fixture.Summary()["highlights"]!["buildExecs"],
             JsonNode.Parse(summary.S.GetProperty("summary").GetProperty("highlights").GetProperty("buildExecs").GetRawText())));
     }
@@ -272,11 +303,11 @@ public sealed class S7JobTests(S7Fixture fixture)
     private JsonNode FileRow(string file) => Assert.Single(fixture.Rows(r => Drill.Str(r["type"]) == "file" && Drill.U(r, "file") == file));
 
     // The served exec rows (and the file rows a type filter keeps) are the stored ones of the shared entry: same package text.
-    private void AssertSameExecRows(JsonElement served)
+    // S8 review round 5 changed 3 to 4 rows with runs: the copy that names Agent.dll now runs it.
+    private void AssertSameExecRows(List<JsonNode> rows)
     {
-        var rows = served.EnumerateArray().Select(r => JsonNode.Parse(r.GetRawText())!).ToList();
         Drill.SameRows(fixture.Rows(r => Drill.Str(r["type"]) is "exec" or "file"), rows, "exec rows over the wire");
-        Assert.Equal(3, rows.Count(r => r is JsonObject o && o.ContainsKey("runs")));
+        Assert.Equal(4, rows.Count(r => r is JsonObject o && o.ContainsKey("runs")));
     }
 
     private static Dictionary<string, int> Counts(JsonNode? counts) =>

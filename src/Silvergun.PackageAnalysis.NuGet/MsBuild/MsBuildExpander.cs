@@ -17,12 +17,15 @@ public sealed class MsBuildExpander
     #region Constructors
     /// <summary>
     /// <paramref name="properties"/> and <paramref name="items"/>: every definition in the package's files, by name
-    /// (case-insensitive), with the package-relative name of the file that defines it.
+    /// (case-insensitive), with the package-relative name of the file that defines it. <paramref name="follows"/>: for each
+    /// property's definitions in the same order, whether that definition always runs right after the one before it (see
+    /// <c>MsBuildAnalysis.Analyze</c>); without it, the order is unknown and a self-reference may read as unresolved.
     /// </summary>
     public MsBuildExpander(string packageId, IReadOnlyDictionary<string, List<(string Value, string File)>> properties,
         IReadOnlyDictionary<string, List<(string Value, string File)>> items, long budgetChars = DefaultBudgetChars, IReadOnlySet<string>? dropped = null,
-        bool anyProperty = false)
+        bool anyProperty = false, IReadOnlyDictionary<string, List<bool>>? follows = null)
     {
+        this.follows = follows;
         this.dropped = dropped ?? new HashSet<string>();
         this.anyProperty = anyProperty;
         this.properties = properties;
@@ -44,6 +47,9 @@ public sealed class MsBuildExpander
     /// budget. Each cut value is unresolved; a pass with cuts is incomplete.
     /// </summary>
     public int Cuts { get; private set; }
+
+    /// <summary>The environment variables a <c>%NAME%</c> command-line path is anchored by as a system folder.</summary>
+    public static IEnumerable<string> SystemEnvironment => environment.Where(e => e.Value == MsBuildAnchor.System).Select(e => e.Key);
     #endregion
 
     #region Methods
@@ -51,7 +57,33 @@ public sealed class MsBuildExpander
     public IReadOnlyList<(string Text, bool Unresolved)> Expand(string value, string file)
     {
         (valueBudget, valueSpent) = (MaxValueBudgetChars, false);
-        return ExpandText(value, file, 0, []);
+        return ExpandText(value, file, 0, new(StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// As <see cref="Expand"/>, but leaving the pass's budget and cut count as they were: for a look that only adds what it
+    /// finds. Looks share a budget of their own (<see cref="DefaultBudgetChars"/>); once it is spent a look finds nothing
+    /// and the pass counts one cut, so it reads incomplete (review round 21, W1: 1000 looks took 43 s unbudgeted).
+    /// </summary>
+    public IReadOnlyList<(string Text, bool Unresolved)> Peek(string value, string file)
+    {
+        if (peekBudget <= 0)
+            return [];
+        var (savedBudget, savedSpent, savedCuts) = (budget, BudgetSpent, Cuts);
+        long spent = 0;
+        try
+        {
+            var found = Expand(value, file);
+            spent = savedBudget - budget;
+            return found;
+        }
+        finally
+        {
+            (budget, BudgetSpent, Cuts) = (savedBudget, savedSpent, savedCuts);
+            peekBudget -= Math.Max(spent, value.Length);
+            if (peekBudget <= 0)
+                Cuts++;
+        }
     }
 
     /// <summary>
@@ -169,6 +201,22 @@ public sealed class MsBuildExpander
     public static IEnumerable<string> RunTargets(string expandedCommand) =>
         new[] { ShellDialect.Both, ShellDialect.Cmd, ShellDialect.Sh }
             .SelectMany(d => Commands(expandedCommand, d).Select(Target).OfType<string>()).Distinct(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The first word of each command of an expanded command line, in each dialect: the program a shell runs, the
+    /// <c>dotnet</c> host too, which <see cref="RunTargets"/> reads past (review round 12 tests).
+    /// </summary>
+    public static IEnumerable<string> FirstWords(string expandedCommand) =>
+        new[] { ShellDialect.Both, ShellDialect.Cmd, ShellDialect.Sh }
+            .SelectMany(d => Commands(expandedCommand, d).Where(words => words.Count > 0).Select(words => words[0])).Distinct(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Every word of every command of an expanded command line, read in each dialect as <see cref="RunTargets"/> reads it
+    /// (quotes and escapes removed): the arguments a wrapper runs, or that set PATH (review round 6, C3).
+    /// </summary>
+    public static IEnumerable<string> Words(string expandedCommand) =>
+        new[] { ShellDialect.Both, ShellDialect.Cmd, ShellDialect.Sh }
+            .SelectMany(d => Commands(expandedCommand, d).SelectMany(words => words)).Distinct(StringComparer.Ordinal);
 
     private static string? Target(List<string> words)
     {
@@ -329,7 +377,7 @@ public sealed class MsBuildExpander
     public static IEnumerable<string> SplitList(string value) =>
         value.Split(';').Select(s => s.Trim()).Where(s => s.Length > 0);
 
-    private IReadOnlyList<(string Text, bool Unresolved)> ExpandText(string s, string file, int depth, HashSet<string> active)
+    private IReadOnlyList<(string Text, bool Unresolved)> ExpandText(string s, string file, int depth, Dictionary<string, Earlier> active)
     {
         // Every text expanded is package text (a value, a definition, an argument): none may carry the mark (S4 tests).
         // Too long to expand: charged and cut before any pass over it (S4 review round 4, C2); its raw text is matched elsewhere.
@@ -371,7 +419,7 @@ public sealed class MsBuildExpander
         return [.. results.Select(c => (c.Text.ToString(), c.Unresolved))];
     }
 
-    private IReadOnlyList<(string Text, bool Unresolved)> ExpandProperty(string inner, string file, int depth, HashSet<string> active)
+    private IReadOnlyList<(string Text, bool Unresolved)> ExpandProperty(string inner, string file, int depth, Dictionary<string, Earlier> active)
     {
         // Once a budget is spent a reference costs nothing more: no definition is walked or hashed (S4 review round 4, C2/S2).
         if (valueSpent || budget < 0)
@@ -406,33 +454,72 @@ public sealed class MsBuildExpander
         definitions ??= [];
         if (!defined)
             return [builtIn ?? ("$(" + name + ")", true)];
-        // A reference to a property inside its own definition is its earlier value, which is usually empty.
-        if (active.Contains(name))
-            return [builtIn ?? ("", false)];
+        // A reference to a property inside its own definition is its earlier value (S8): the candidates before that
+        // definition; read through another property, any value it had so far (review round 4, C2).
+        if (active.TryGetValue(name, out var earlier))
+            return earlier.Direct;
         if (depth >= MaxDepth)
             return [("$(" + name + ")", true)];
 
-        // The last definition is the one MSBuild keeps when every condition holds, so the latest come first (S4 review C6).
-        var nested = new HashSet<string>(active, StringComparer.OrdinalIgnoreCase) { name };
-        var all = definitions.AsEnumerable().Reverse().SelectMany(d => ExpandText(d.Value, d.File, depth + 1, nested)).Distinct().ToList();
+        // Definitions in list order, each reading its earlier value, so a command built up over several
+        // (`<C>$(C) --x</C>`) keeps its first part (S8, review round 2, NC2). The list is not MSBuild's evaluation order
+        // (static before targets, imports, other files, overridden targets: review round 3, C1), so only a proven
+        // predecessor (`follows`) is trusted alone; otherwise the earlier value is also every value before it and, when
+        // another definition or a task could have run first, the property's gap, which leaves what reads it unresolved
+        // rather than wrong. Another property read inside a definition was set earlier, when this one may have held any
+        // value so far (round 4, C2): it reads them all. The last definition is the one MSBuild keeps when every
+        // condition holds, so the latest come first (S4 review C6).
+        var nested = Indirect(active);
+        var follows = unseen ? null : this.follows?.GetValueOrDefault(name);
+        var gap = ("$(" + name + ")", true);
+        IReadOnlyList<(string Text, bool Unresolved)> before = definitions.Count > 1 || unseen ? [builtIn ?? ("", false), gap] : [builtIn ?? ("", false)];
+        IReadOnlyList<(string Text, bool Unresolved)> sofar = before;
+        var all = new List<(string Text, bool Unresolved)>();
+        for (var i = 0; i < definitions.Count; i++)
+        {
+            nested[name] = new(before, sofar);
+            var value = ExpandText(definitions[i].Value, definitions[i].File, depth + 1, nested);
+            all.InsertRange(0, value);
+            before = follows is not null && i + 1 < follows.Count && follows[i + 1] ? value : Capped(value.Concat(before), gap);
+            sofar = Capped(value.Concat(sofar), gap);
+        }
+        all = [.. all.Distinct()];
         if (builtIn is { } b)
             all.Insert(0, b);
         // Definitions the package had past the cap, or a value a task sets unseen, could be the one MSBuild keeps (S4 tests).
         if (unseen)
             all.Add(("$(" + name + ")", true));
-        if (all.Count <= MaxCandidates)
-            return all;
+        return Bounded(all, name);
+    }
+
+    // An earlier value's candidates, distinct, at most MaxCandidates: past it the gap stands for the rest. Not counted as a
+    // cut, since only a reader sees it, and it reads as unresolved.
+    private static IReadOnlyList<(string Text, bool Unresolved)> Capped(IEnumerable<(string Text, bool Unresolved)> candidates, (string, bool) gap) =>
+        candidates.Distinct().ToList() is var list && list.Count > MaxCandidates ? [.. list.Take(MaxCandidates - 1), gap] : list;
+
+    // The earlier values as another property or an item reads them: every value so far, never the one just before.
+    private static Dictionary<string, Earlier> Indirect(Dictionary<string, Earlier> active) =>
+        active.ToDictionary(e => e.Key, e => e.Value with { Direct = e.Value.SoFar }, StringComparer.OrdinalIgnoreCase);
+
+    // At most MaxCandidates; past it, the last is the property's gap and the cut is counted.
+    private IReadOnlyList<(string Text, bool Unresolved)> Bounded(List<(string Text, bool Unresolved)> candidates, string name)
+    {
+        if (candidates.Count <= MaxCandidates)
+            return candidates;
         Cuts++;
-        return [.. all.Take(MaxCandidates - 1), ("$(" + name + ")", true)];
+        return [.. candidates.Take(MaxCandidates - 1), ("$(" + name + ")", true)];
     }
 
     /// <summary>Whether a property is one of MSBuild's reserved ones, which a package cannot set.</summary>
     public static bool Reserved(string name) => reserved.Contains(name);
 
+    /// <summary>Whether the package's files define item <paramref name="name"/>, or a task in them sets it unseen.</summary>
+    public bool DefinesItem(string name) => items.ContainsKey(name) || dropped.Contains(name);
+
     /// <summary>Whether a package that sets <paramref name="name"/> overrides a place or name Silvergun otherwise reads as known.</summary>
     public static bool Overrides(string name) => !Reserved(name) && (anchors.ContainsKey(name) || scalars.Contains(name));
 
-    private IReadOnlyList<(string Text, bool Unresolved)> ExpandItem(string inner, string file, int depth, HashSet<string> active)
+    private IReadOnlyList<(string Text, bool Unresolved)> ExpandItem(string inner, string file, int depth, Dictionary<string, Earlier> active)
     {
         var name = Identifier(inner);
         var rest = inner[name.Length..].TrimStart();
@@ -449,12 +536,14 @@ public sealed class MsBuildExpander
         }
         if (name.Length == 0 || rest.Length > 0 || !items.TryGetValue(name, out var definitions) || depth >= MaxDepth)
             return [("@(" + inner + ")", true)];
-        var expanded = definitions.Select(d => ExpandText(d.Value, d.File, depth + 1, active)).ToList();
+        // An item was set earlier, as another property was.
+        var earlier = Indirect(active);
+        var expanded = definitions.Select(d => ExpandText(d.Value, d.File, depth + 1, earlier)).ToList();
         return [(string.Join(';', expanded.Select(First)), dropped.Contains(name) || expanded.Any(e => e.Count != 1 || e[0].Unresolved))];
     }
 
     // `[Type]::Method(args)`: the path functions are evaluated on their expanded arguments; any other stays as text.
-    private IReadOnlyList<(string Text, bool Unresolved)> ExpandFunction(string inner, string file, int depth, HashSet<string> active)
+    private IReadOnlyList<(string Text, bool Unresolved)> ExpandFunction(string inner, string file, int depth, Dictionary<string, Earlier> active)
     {
         var typeEnd = inner.IndexOf(']');
         var open = inner.IndexOf('(');
@@ -709,6 +798,10 @@ public sealed class MsBuildExpander
         public bool Cut { get; set; }
     }
 
+    // A property's earlier value while one of its definitions is expanded (S8): read by the definition itself (Direct),
+    // and every value it had so far, read through another property or an item (SoFar).
+    private sealed record Earlier(IReadOnlyList<(string Text, bool Unresolved)> Direct, IReadOnlyList<(string Text, bool Unresolved)> SoFar);
+
     // How a command line is read: as cmd.exe does, as /bin/sh does, or with either's quotes and cmd's caret (task S7).
     private enum ShellDialect { Both, Cmd, Sh }
     #endregion
@@ -739,8 +832,10 @@ public sealed class MsBuildExpander
     private readonly IReadOnlyDictionary<string, List<(string Value, string File)>> items;
     private readonly string pkgProperty;
     private readonly IReadOnlySet<string> dropped;
+    private readonly IReadOnlyDictionary<string, List<bool>>? follows;
     private readonly bool anyProperty;
     private long budget;
+    private long peekBudget = DefaultBudgetChars;
     private long valueBudget = MaxValueBudgetChars;
     private bool valueSpent;
 
@@ -764,7 +859,9 @@ public sealed class MsBuildExpander
         ["windir"] = (MsBuildAnchor.System, "/"),
         ["SystemRoot"] = (MsBuildAnchor.System, "/"),
         ["ProgramFiles"] = (MsBuildAnchor.System, "/"),
-        ["ProgramData"] = (MsBuildAnchor.System, "/"),
+        ["ProgramData"] = (MsBuildAnchor.ProgramData, "/"),
+        ["ALLUSERSPROFILE"] = (MsBuildAnchor.ProgramData, "/"),
+        ["PUBLIC"] = (MsBuildAnchor.ProgramData, "/"),
         ["ProgramW6432"] = (MsBuildAnchor.System, "/"),
         ["OutputPath"] = (MsBuildAnchor.Output, "/"),
         ["OutDir"] = (MsBuildAnchor.Output, "/"),
@@ -791,7 +888,7 @@ public sealed class MsBuildExpander
         ["NetCoreTargetingPackRoot"] = (MsBuildAnchor.Dotnet, "/"),
     };
 
-    // `%NAME%` at the start of a command-line path.
+    // `%NAME%` at the start of a command-line path (see SystemEnvironment).
     private static readonly Dictionary<string, MsBuildAnchor> environment = new(StringComparer.OrdinalIgnoreCase)
     {
         ["USERPROFILE"] = MsBuildAnchor.Home,
@@ -804,7 +901,9 @@ public sealed class MsBuildExpander
         ["windir"] = MsBuildAnchor.System,
         ["SystemRoot"] = MsBuildAnchor.System,
         ["ProgramFiles"] = MsBuildAnchor.System,
-        ["ProgramData"] = MsBuildAnchor.System,
+        ["ProgramData"] = MsBuildAnchor.ProgramData,
+        ["ALLUSERSPROFILE"] = MsBuildAnchor.ProgramData,
+        ["PUBLIC"] = MsBuildAnchor.ProgramData,
     };
 
     // Properties whose value is a name, not a place: a path segment, never a reason to call the path unresolved.

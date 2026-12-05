@@ -7,6 +7,7 @@ namespace Silvergun.CLI;
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -409,9 +410,19 @@ internal static class Program
             parse.GetValue(mcpLogDirOption),
             parse.GetValue(debugOption)));
 
+        // The MCP server's prompt text, for agents that cannot request MCP prompts (task S8).
+        var promptNameArgument = new Argument<string>("name") { Description = $"The prompt: {ReviewPrompt.Name}." };
+        var promptPathArgument = new Argument<string>("path") { Description = "The package: a .nupkg path, or id@version." };
+        var promptReportArgument = new Argument<string?>("report") { Description = "Where the report should be written.", Arity = ArgumentArity.ZeroOrOne };
+        var mcpPromptCommand = new Command(McpPromptVerb, "Print an MCP server prompt's text, as the server's prompts/get returns it.")
+        {
+            promptNameArgument, promptPathArgument, promptReportArgument
+        };
+        mcpPromptCommand.SetAction(parse => RunMcpPrompt(parse.GetValue(promptNameArgument)!, parse.GetValue(promptPathArgument)!, parse.GetValue(promptReportArgument)));
+
         var root = new RootCommand("Silvergun — static capability analysis for .NET assemblies.")
         {
-            analyzeCommand, scanPackageCommand, checkSquatCommand, healthCommand, capabilityDiffCommand, mcpCommand, workerCommand
+            analyzeCommand, scanPackageCommand, checkSquatCommand, healthCommand, capabilityDiffCommand, mcpCommand, mcpPromptCommand, workerCommand
         };
 
         // Worker mode keeps stdout protocol-only even for a command line that does not parse (FR2.3): System.CommandLine
@@ -444,6 +455,21 @@ internal static class Program
             : IsWithin(parse.CommandResult, workerInspectCommand) || (args is [_, var inspect, ..] && inspect == workerInspectCommand.Name)
             ? RunInspectWorkerArgumentError(parse.Errors.Count)
             : RunYaraWorkerArgumentError(parse.Errors.Count);
+    }
+
+    // Prints the prompt's text to stdout, exactly as prompts/get returns it; 1 for a prompt the server does not have.
+    private static int RunMcpPrompt(string name, string path, string? report)
+    {
+        if (name != ReviewPrompt.Name)
+        {
+            Console.Error.WriteLine($"The MCP server has no prompt of that name; its prompt is {ReviewPrompt.Name}.");
+            return 1;
+        }
+        // UTF-8 whatever the console's code page, so a non-ASCII path prints as prompts/get sends it (review W5).
+        using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        stdout.Write(ReviewPrompt.Text(path, report));
+        stdout.WriteLine();
+        return 0;
     }
 
     private static int RunAnalyze(string assemblyPath, bool json, bool rich, string? output, bool strict, bool debug, bool noResolve, bool allowIncomplete, string? snapshot)
@@ -1355,6 +1381,7 @@ internal static class Program
 
     #region Fields
     private const string McpVerb = "mcp";
+    private const string McpPromptVerb = "mcp-prompt";
 
     // gate.json's caveat bounds (JobArtifacts checks them on reading): a caveat can name many package paths.
     private const int MaxJobCaveats = 64;

@@ -41,6 +41,9 @@ public enum MsBuildAnchor
     LocalAppData,
     Temp,
     System,
+
+    /// <summary>A shared folder any user can write to: <c>ProgramData</c>, <c>ALLUSERSPROFILE</c>, <c>PUBLIC</c> (review round 9, W2).</summary>
+    ProgramData,
     Output,
     Intermediate,
     NuGetPackages,
@@ -84,7 +87,8 @@ public sealed record MsBuildTargetFact(int Line, string Name, string? BeforeTarg
     string? Inputs, string? Outputs, bool? OutputsWritten);
 
 /// <summary>
-/// An <c>Exec</c> task. <see cref="Program"/> is the command's first word, expanded. <see cref="PackageFiles"/> are the package
+/// An <c>Exec</c> task. <see cref="Program"/> is the command's first word, expanded, or its <c>ToolPath</c>/<c>ToolExe</c>
+/// program when it has one. <see cref="PackageFiles"/> are the package
 /// files its command names (full paths); <see cref="AgentConfigMentioned"/> the agent-configuration tokens in its text.
 /// </summary>
 public sealed record MsBuildExecFact(int Line, string? Target, string Command, string? ContinueOnError, string? IgnoreExitCode, string? IgnoreStandardErrorWarningFormat,
@@ -92,11 +96,37 @@ public sealed record MsBuildExecFact(int Line, string? Target, string Command, s
 {
     #region Properties
     /// <summary>
-    /// The package files the command runs (full paths, task S7): each command's program, or the file the <c>dotnet</c>
-    /// host runs (<see cref="MsBuildExpander.RunTargets"/>). Usually among <see cref="PackageFiles"/>, but not always: a
-    /// quoted path with a <c>,</c> or <c>(</c> is whole here and cut there.
+    /// The package files the command runs or may run (full paths, task S7): each command's program, the file the
+    /// <c>dotnet</c> host runs (<see cref="MsBuildExpander.RunTargets"/>), and every one of <see cref="PackageFiles"/>,
+    /// since a wrapper (<c>cmd /c</c>, <c>powershell -File</c>, <c>node</c>, …) runs a file it names (task S8, review round 5).
     /// </summary>
     public IReadOnlyList<string> Runs { get; init; } = [];
+
+    /// <summary>
+    /// Every path the command runs or names, the package files among them matched into <see cref="Runs"/>: each command's
+    /// program and run target, an Exec's <c>ToolPath</c>/<c>ToolExe</c> programs, each relative word under the working
+    /// directory, each anchored path, each argument, switch value or <c>EnvironmentVariables</c> value anchored by
+    /// <c>%VAR%</c>, <c>~</c>, a drive or a leading <c>/</c>, each relative one with a folder, and a root-relative
+    /// <c>\x\y</c> read on an unknown drive (<c>?:</c>; review rounds 8 to 15).
+    /// </summary>
+    public IReadOnlyList<MsBuildPath> Programs { get; init; } = [];
+
+    /// <summary>The command redirects output to a file (<c>&gt; r.cmd</c>; not <c>nul</c>, <c>/dev/null</c> or a stream).</summary>
+    public bool WritesFile { get; init; }
+
+    /// <summary>
+    /// Where the redirects write: each file, and under each working directory when relative. A staging destination, so an
+    /// import of it counts (review round 11, C1).
+    /// </summary>
+    public IReadOnlyList<MsBuildPath> Written { get; init; } = [];
+
+    /// <summary>
+    /// Null for an <c>Exec</c>. Otherwise the tool task (<c>Csc</c>, …) whose <c>ToolPath</c>/<c>ToolExe</c>, as attributes
+    /// or as its <c>&lt;Task&gt;ToolPath</c> properties, or whose environment (<c>EnvironmentVariables</c>,
+    /// <c>&lt;Task&gt;Environment</c>) choose what it runs; <see cref="Command"/> is then Silvergun's own text naming that
+    /// program, not the file's (task S8, review rounds 5 and 15). An Exec's <see cref="Command"/> is always its own.
+    /// </summary>
+    public string? Task { get; init; }
     #endregion
 }
 
@@ -118,6 +148,15 @@ public sealed record MsBuildWriteFact(int Line, string? Target, string Task, str
 
     /// <summary>The value had more destinations than Silvergun lists (<see cref="MsBuildAnalysis.MaxDestinations"/>).</summary>
     public bool DestinationsCut { get; init; }
+
+    /// <summary>
+    /// A source path Silvergun cannot vouch is not package code: unresolved, of unknown anchor, or where a build, a user or
+    /// another package can put a file (review round 9, C3).
+    /// </summary>
+    public bool SourcesUnplaced { get; init; }
+
+    /// <summary>The expanded source paths (<c>SourceFiles</c>), to the cap: a copy of a staged copy stages too (round 9 tests).</summary>
+    public IReadOnlyList<MsBuildPath> Sources { get; init; } = [];
     #endregion
 }
 
@@ -135,7 +174,30 @@ public sealed record MsBuildUsingTaskFact(int Line, string TaskName, string? Ass
 }
 
 /// <summary>An <c>Import</c>, with the package files it reaches (full paths) and its expanded targets.</summary>
-public sealed record MsBuildImportFact(int Line, string Project, string? Sdk, IReadOnlyList<string> Conditions, IReadOnlyList<MsBuildPath> Resolved, IReadOnlyList<string> PackageFiles);
+public sealed record MsBuildImportFact(int Line, string Project, string? Sdk, IReadOnlyList<string> Conditions, IReadOnlyList<MsBuildPath> Resolved, IReadOnlyList<string> PackageFiles)
+{
+    #region Properties
+    /// <summary>
+    /// Null for an <c>Import</c> element. Otherwise the property whose value (<see cref="Project"/>) names the package build
+    /// file the SDK imports through it (<c>CustomAfterMicrosoftCommonTargets</c>, …; task S8, review round 5).
+    /// </summary>
+    public string? ViaProperty { get; init; }
+
+    /// <summary>
+    /// An <c>MSBuild</c> task's <c>Projects</c>, or an item the SDK builds (<c>ProjectReference</c>, the items derived from
+    /// it, <c>_InnerBuildProjects</c>, …) that the package adds or sets: the projects the build builds, loaded as an
+    /// import's file is (review rounds 16 to 20).
+    /// </summary>
+    public bool ViaTask { get; init; }
+
+    /// <summary>
+    /// The <see cref="Resolved"/> paths of a <see cref="ViaTask"/> entry that is an exact reference (<c>@(Name)</c>,
+    /// <c>@(Name, 'sep')</c>, <c>@(Name-&gt;'%(FullPath)')</c>) to an item the package neither defines nor sets, less any a
+    /// non-item entry also yields: the consumer's (review rounds 19 and 20).
+    /// </summary>
+    public IReadOnlyList<MsBuildPath> ItemPaths { get; init; } = [];
+    #endregion
+}
 
 /// <summary>An assignment to a property that changes restore or build behaviour (<see cref="MsBuildAnalysis.NotableProperties"/>).</summary>
 public sealed record MsBuildPropertyFact(int Line, string? Target, string Name, string Value, IReadOnlyList<string> Conditions);
@@ -147,7 +209,16 @@ public sealed record MsBuildPropertyFact(int Line, string? Target, string Name, 
 /// </summary>
 public sealed record MsBuildFileFacts(string FullPath, string Name, MsBuildFileStatus Status, string? Reason, MsBuildAutoImport? AutoImport, MsBuildLoad Load,
     IReadOnlyList<string> ImportedBy, IReadOnlyList<MsBuildTargetFact> Targets, IReadOnlyList<MsBuildExecFact> Execs, IReadOnlyList<MsBuildWriteFact> Writes,
-    IReadOnlyList<MsBuildUsingTaskFact> UsingTasks, IReadOnlyList<MsBuildImportFact> Imports, IReadOnlyList<MsBuildPropertyFact> Properties, int FactsCut);
+    IReadOnlyList<MsBuildUsingTaskFact> UsingTasks, IReadOnlyList<MsBuildImportFact> Imports, IReadOnlyList<MsBuildPropertyFact> Properties, int FactsCut)
+{
+    #region Properties
+    /// <summary>
+    /// Every package file this file's imports reach, uncapped: what loads follow. Each import's own
+    /// <see cref="MsBuildImportFact.PackageFiles"/> is capped for display (review round 8, W1).
+    /// </summary>
+    public IReadOnlySet<string> ImportedFiles { get; init; } = new HashSet<string>();
+    #endregion
+}
 
 /// <summary>
 /// The pass over a package's MSBuild files: how many there were, how many were parsed, and whether expansion stopped at
@@ -167,6 +238,36 @@ public sealed record MsBuildPass(int Files, int Parsed, int NotParsed, int NotPr
     /// reference, …): every settable property may then be anything, so its writes read as unknown (S4 review round 6, W1).
     /// </summary>
     public bool AnyPropertySet { get; init; }
+
+    /// <summary>
+    /// Exec tasks in loaded files whose command Silvergun could not expand whole and in which it found no run of a package
+    /// file: each could run one (batching, a value read at build time, a property function), so the buildExec gate cannot
+    /// vouch for them (task S8, review round 3, C2); so do those with a program path it could not place (review round 13, C2).
+    /// </summary>
+    public int UnresolvedLoadedExecs { get; init; }
+
+    /// <summary>
+    /// Imports in loaded files (an Import, an SDK, a listed SDK hook property, an MSBuild task's Projects, or a
+    /// ProjectReference item the SDK builds) with a path Silvergun could not place: each could load a file it never read.
+    /// Only the package's own folder and the System, MsBuild and Dotnet anchors are vouched for (an absolute path never
+    /// is), and none under a destination the package writes to (review rounds 7 to 20). A built project is the consumer's
+    /// only when it is the calling project itself or an exact reference to an item the package neither defines nor sets;
+    /// any other is judged as an import (round 20). A versioned SDK
+    /// (<c>Evil.Sdk/1.0.0</c>, or a <c>Version</c> attribute), an SDK name that is a path, and an SDK import whose
+    /// <c>Project</c> is rooted, anchored or climbs count. When the package writes into a packages folder or the user's
+    /// home, or to a destination naming one or this package, each of its own imports and auto-imported files counts too;
+    /// so does each write to a place a build imports by itself (Directory.Build.*, ImportBefore/ImportAfter, a .user file,
+    /// obj/*.targets, the SDK) or into any folder Silvergun can name outside bin/, obj/ and the package.
+    /// </summary>
+    public int UnresolvedLoadedImports { get; init; }
+
+    /// <summary>
+    /// Exec tasks (and tool tasks read as Execs) in loaded files that run no package file and are not counted in
+    /// <see cref="UnresolvedLoadedExecs"/>: what they run is code no package file lookup finds (a system tool, a file the
+    /// build or another package wrote, one named through a variable), so the buildExec gate vouches for none of them
+    /// (review round 15; rounds 8 to 14 vouched for system folders and bare names and kept finding ways around it).
+    /// </summary>
+    public int StagedLoadedExecs { get; init; }
 
     /// <summary>Every file was parsed, every element reported and every value expanded whole (S4 review W1).</summary>
     public bool Complete => NotParsed == 0 && !ExpansionBudgetSpent && FactsCut == 0 && ValuesCut == 0;

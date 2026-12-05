@@ -1,0 +1,51 @@
+id	version	status	links	loaded	gating	pass	detail
+Microsoft.EntityFrameworkCore.Analyzers	10.0.14	ok	0	0	0	noBuildFiles	
+Microsoft.CodeAnalysis.Analyzers	5.9.0	ok	0	0	0	complete	
+xunit.analyzers	2.2.0	ok	0	0	0	noBuildFiles	
+Microsoft.AspNetCore.Components.Analyzers	10.0.14	ok	0	0	0	complete	
+StyleCop.Analyzers	1.1.118	ok	0	0	0	noBuildFiles	
+coverlet.msbuild	10.1.0	ok	0	0	0	complete	
+Microsoft.AspNetCore.Razor.Design	2.3.13	ok	0	0	0	complete	
+Microsoft.Azure.WebJobs.Script.ExtensionsMetadataGenerator	4.0.1	ok	0	0	0	complete	
+NUnit.Analyzers	4.15.0	ok	0	0	0	noBuildFiles	
+Microsoft.NET.ILLink.Tasks	10.0.14	ok	0	0	0	notParsed 0, budgetSpent False, factsCut 0, valuesCut 36, unresolvedExecs 0, unresolvedImports 0, stagedExecs 0	
+Microsoft.AspNetCore.Mvc.Analyzers	2.3.13	ok	0	0	0	noBuildFiles	
+Microsoft.Azure.Functions.Analyzers	1.0.0	ok	0	0	0	noBuildFiles	
+Microsoft.VisualStudio.Threading.Analyzers	18.12.1	ok	0	0	0	complete	
+Microsoft.Build.Tasks.Git	10.0.403	ok	0	0	0	complete	
+StyleCop.Analyzers.Unstable	1.2.0.556	ok	0	0	0	noBuildFiles	
+Microsoft.SourceLink.Common	10.0.403	ok	0	0	0	complete	
+Microsoft.Net.Compilers	4.2.0	ok	4	4	4	complete	build/Microsoft.Net.Compilers.props:37 runs tools/csc.exe (Analyzed; EnvironmentProbe/ProcessExecution/RuntimeControl/NativeInterop/Cryptography/FileSystem); build/Microsoft.Net.Compilers.props:39 runs tools/vbc.exe (Analyzed; RuntimeControl/EnvironmentProbe/NativeInterop/Cryptography/ProcessExecution/FileSystem); tools/Microsoft.CSharp.Core.targets:75 runs tools/csc.exe (Analyzed; EnvironmentProbe/ProcessExecution/RuntimeControl/NativeInterop/Cryptography/FileSystem); tools/Microsoft.VisualBasic.Core.targets:42 runs tools/vbc.exe (Analyzed; RuntimeControl/EnvironmentProbe/NativeInterop/Cryptography/ProcessExecution/FileSystem)
+dotnet-reportgenerator-globaltool	5.5.12	ok	0	0	0	noBuildFiles	
+SonarAnalyzer.CSharp	10.35.0.4138	ok	0	0	0	noBuildFiles	
+Microsoft.Azure.Functions.Worker.Sdk.Generators	1.4.0	ok	0	0	0	noBuildFiles	
+NSwag.MSBuild	14.7.1	ok	0	0	0	complete	
+Microsoft.Azure.Functions.Worker.Sdk.Analyzers	1.2.2	ok	0	0	0	noBuildFiles	
+Microsoft.SourceLink.GitHub	10.0.403	ok	0	0	0	complete	
+MessagePackAnalyzer	3.1.12	ok	0	0	0	complete	
+Microsoft.CodeAnalysis.NetAnalyzers	10.0.403	ok	0	0	0	complete	
+SpecFlow.Tools.MsBuild.Generation	3.9.74	ok	0	0	0	complete	
+MSTest.Analyzers	4.5.2	ok	0	0	0	complete	
+dotnet-sonarscanner	12.1.0	ok	0	0	0	complete	
+Microsoft.CodeQuality.Analyzers	3.3.2	ok	0	0	0	complete	
+Microsoft.NetCore.Analyzers	3.3.2	ok	0	0	0	complete	
+Microsoft.NetFramework.Analyzers	3.3.2	ok	0	0	0	complete	
+Roslynator.Analyzers	5.0.1	ok	0	0	0	noBuildFiles	
+ReportGenerator	5.5.12	ok	0	0	0	complete	
+Microsoft.CodeAnalysis.VersionCheckAnalyzer	3.3.2	ok	0	0	0	complete	
+Microsoft.Azure.Functions.Worker.Extensions.Http.AspNetCore.Analyzers	1.0.4	ok	0	0	0	noBuildFiles	
+Microsoft.CodeAnalysis.BannedApiAnalyzers	5.6.0	ok	0	0	0	complete	
+Microsoft.Extensions.ApiDescription.Client	10.0.14	ok	0	0	0	complete	
+NSubstitute.Analyzers.CSharp	1.0.17	ok	0	0	0	noBuildFiles	
+Riok.Mapperly	4.3.1	ok	0	0	0	complete	
+Microsoft.Azure.WebJobs.Extensions.DurableTask.Analyzers	0.5.0	ok	0	0	0	noBuildFiles	
+Aspire.Hosting.AppHost	13.6.4	ok	0	0	0	notParsed 0, budgetSpent False, factsCut 0, valuesCut 6, unresolvedExecs 3, unresolvedImports 0, stagedExecs 0	
+GraphQL.Analyzers	8.8.5	ok	0	0	0	noBuildFiles	
+OpenCover	4.7.1221	ok	0	0	0	complete	
+Meziantou.Analyzer	3.0.321	ok	0	0	0	complete	
+Reqnroll.Tools.MsBuild.Generation	3.3.4	ok	0	0	0	complete	
+Xamarin.Build.Download	0.11.6	ok	0	0	0	complete	
+Xamarin.AndroidX.Migration	1.0.10	ok	0	0	0	notParsed 0, budgetSpent False, factsCut 0, valuesCut 594, unresolvedExecs 0, unresolvedImports 0, stagedExecs 0	
+AsyncFixer	2.1.0	ok	0	0	0	noBuildFiles	
+Microsoft.Maui.Controls.Build.Tasks	10.0.120	ok	0	0	0	complete	
+Microsoft.SourceLink.AzureRepos.Git	10.0.403	ok	0	0	0	complete	

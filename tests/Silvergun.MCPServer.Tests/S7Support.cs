@@ -223,7 +223,7 @@ internal sealed class S7Tree : IDisposable
         var all = Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories).ToList();
         var scripts = all.Where(f => f.EndsWith(".targets", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".props", StringComparison.OrdinalIgnoreCase))
             .Select(f => new PackageScript(Path.GetRelativePath(Root, f).Replace(Path.DirectorySeparatorChar, '/'), f, PackageItemRole.Build)).ToList();
-        var integration = MsBuildAnalysis.Analyze(Id, Root, scripts, all);
+        var integration = MsBuildAnalysis.Analyze(Id, Root, scripts, all, packageVersion: report.Package.Version);
         // The report's own scripts (a .cmd a test lists) are kept beside the MSBuild files (review round 2, W-A: a script run's path).
         return (integration, BuildExecLinks.Of(integration, report with { Scripts = [.. report.Scripts, .. scripts] }));
     }

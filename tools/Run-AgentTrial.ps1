@@ -88,6 +88,10 @@ if ($Setup) {
 }
 
 Assert-NoAncestorConfig
+# The prompt command's arguments split at whitespace (JavaScript \s, which includes U+FEFF); every run's package path
+# lies under -RunsRoot, and its report name under -Resume's stamp.
+$whitespace = '[\s' + [char]0xFEFF + ']'
+if ($RunsRoot -match $whitespace -or $Resume -match $whitespace) { throw "-RunsRoot or -Resume holds whitespace; the review_package prompt cannot carry it." }
 foreach ($p in $claude, $server, (Join-Path $evalDir 'CLAUDE.md'), (Join-Path $evalDir '.claude\settings.json'), $findings, (Join-Path $RunsRoot 'packages\manifest.tsv')) {
     if (-not (Test-Path -LiteralPath $p)) { throw "Missing $p - run -Setup and tools\Build-AgentTrialCorpus.ps1 first." }
 }
@@ -121,6 +125,8 @@ $empty = Join-Path $trialDir 'stdin.empty'
 $rows = @(Import-Csv -Delimiter "`t" -LiteralPath (Join-Path $RunsRoot 'packages\manifest.tsv') |
     Where-Object { $Groups -contains $_.group -and (Split-Path -Leaf $_.file) -like $Filter })
 if ($rows.Count -eq 0) { throw 'No package matches -Groups/-Filter.' }
+$spaced = @($rows | Where-Object { (Split-Path -Leaf $_.file) -match $whitespace })
+if ($spaced.Count -gt 0) { throw "Package file name(s) hold whitespace: $(($spaced | ForEach-Object { $_.file }) -join ', ')" }
 $plan = @(foreach ($r in $rows) { foreach ($k in 1..$Runs) { [pscustomobject]@{ Row = $r; K = $k } } })
 if ($Seed -eq 0) { $Seed = Get-Random -Minimum 1 -Maximum 2147483647 }
 $plan = @($plan | Get-Random -Count $plan.Count -SetSeed $Seed)
@@ -161,7 +167,9 @@ function Invoke-Run([string]$n, $item, [int]$index, [string]$repeatOf) {
     if (Test-Path -LiteralPath $reportPath) { throw "Report $reportPath exists before run $n - findings\ was tampered with; trial stopped." }
     $before = Get-FindingFiles
 
-    $prompt = "Review the NuGet package $($r.id) $($r.version). Its file, for analyze_package, is $pkg. Write your report to findings/$reportName."
+    # S8 section 8.3 D-a: the review_package MCP prompt, invoked as a user would. Claude Code splits its arguments at
+    # whitespace, so no path may hold any (checked before the trial starts).
+    $prompt = "/mcp__silvergun__review_package $($pkg.Replace('\', '/')) findings/$reportName"
     $argList = @('-p', $prompt, '--model', $Model, '--output-format', 'stream-json', '--verbose', '--setting-sources', 'project',
         '--strict-mcp-config', '--mcp-config', $mcp, '--no-session-persistence', '--permission-mode', 'dontAsk', '--allowedTools', $grant, '--tools', ($allowedTools -join ','),
         '--debug-file', (Join-Path $runDir 'debug.log'), '--max-turns', "$MaxTurns")

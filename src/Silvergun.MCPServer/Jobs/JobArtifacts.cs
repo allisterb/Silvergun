@@ -9,16 +9,42 @@ using System.Text.RegularExpressions;
 
 /// <summary>
 /// What <c>--strict</c> and the incompleteness gate decide for a package (task D8), computed by the CLI's own exit-code
-/// seam in the job child. <see cref="StrictReasons"/> are fixed tokens (<see cref="YaraReason"/> and the others);
-/// <see cref="Caveats"/> may quote package text and paths: they are bounded but raw here, and the summary strips host paths
-/// and escapes them once.
+/// seam in the job child, then joined by the MCP-only <see cref="BuildExecReason"/> after the MSBuild pass (task S8, ADR
+/// 0040). <see cref="StrictReasons"/> are fixed tokens (<see cref="YaraReason"/> and the others); <see cref="Caveats"/> may
+/// quote package text and paths: they are bounded but raw here, and the summary strips host paths and escapes them once.
 /// </summary>
 public sealed record JobGate(int StrictExitCode, int DefaultExitCode, IReadOnlyList<string> StrictReasons, bool Complete, IReadOnlyList<string> Caveats)
 {
+    #region Methods
+    /// <summary>
+    /// This gate with <see cref="BuildExecReason"/> when <paramref name="gates"/>: strict exits 2 (findings beat incomplete,
+    /// as in the CLI); the default exit code does not change.
+    /// </summary>
+    public JobGate WithBuildExec(bool gates) =>
+        !gates || StrictReasons.Contains(BuildExecReason) ? this : this with { StrictExitCode = FindingsExitCode, StrictReasons = [.. StrictReasons, BuildExecReason] };
+
+    /// <summary>
+    /// This gate, incomplete with <paramref name="caveat"/> (task S8 review W1): a 0 exit code becomes 3, as the CLI's
+    /// incompleteness gate does; a 2 stays. The caveats stay within what <see cref="JobArtifacts.ReadGate"/> accepts.
+    /// </summary>
+    public JobGate WithIncomplete(string caveat) => this with
+    {
+        Complete = false,
+        StrictExitCode = StrictExitCode == 0 ? IncompleteExitCode : StrictExitCode,
+        DefaultExitCode = DefaultExitCode == 0 ? IncompleteExitCode : DefaultExitCode,
+        Caveats = [.. Caveats.Take(JobArtifacts.MaxCaveats - 1), caveat],
+    };
+    #endregion
+
     #region Fields
     public const string YaraReason = "yaraFindings";
     public const string VulnerabilityReason = "vulnerabilities";
     public const string IndicatorReason = "gatingIndicators";
+    /// <summary>A loaded build file's <c>Exec</c> runs a package file, whatever it is or reaches (task S8, ADR 0040). MCP only.</summary>
+    public const string BuildExecReason = "buildExec";
+
+    private const int FindingsExitCode = 2;
+    private const int IncompleteExitCode = 3;
     #endregion
 }
 
@@ -142,7 +168,7 @@ public static class JobArtifacts
     {
         var (gate, problem) = Read<JobGate>(Path.Combine(dir, JobProtocol.GateFile), MaxGateBytes);
         return gate is null ? (null, problem)
-            : gate.StrictReasons is null || gate.Caveats is null || gate.StrictReasons.Any(r => r is not (JobGate.YaraReason or JobGate.VulnerabilityReason or JobGate.IndicatorReason))
+            : gate.StrictReasons is null || gate.Caveats is null || gate.StrictReasons.Any(r => r is not (JobGate.YaraReason or JobGate.VulnerabilityReason or JobGate.IndicatorReason or JobGate.BuildExecReason))
                 || gate.Caveats.Any(c => c is null || c.Length > MaxCaveatChars) || gate.Caveats.Count > MaxCaveats
                 ? (null, "gate.json does not have the expected shape")
             : (gate, null);
@@ -232,7 +258,8 @@ public static class JobArtifacts
     public const long MaxRowFileBytes = RowWriter.DefaultMaxBytes + 16 * 1024 * 1024;
 
     private const int MaxStages = 16;
-    private const int MaxCaveats = 64;
+    /// <summary>The most caveats a gate may carry.</summary>
+    public const int MaxCaveats = 64;
     private const int MaxCaveatChars = 2048;
 
     private static readonly (string Name, long Max)[] caps =

@@ -53,6 +53,13 @@ public sealed record BuildExecLink(MsBuildFileFacts File, MsBuildExecFact Exec, 
     public MsBuildTargetFact? Target => File.Targets
         .Where(t => t.Line <= Exec.Line && string.Equals(t.Name, Exec.Target, StringComparison.OrdinalIgnoreCase))
         .MaxBy(t => t.Line);
+
+    /// <summary>
+    /// Gates strict (task S8, ADR 0040): a build loads the file and the <c>Exec</c> runs a package file. Any one, whatever
+    /// it is (an assembly with or without sinks, a script, native code) and whatever it reaches: package code run at build
+    /// time is the finding, and a guard does not lift it.
+    /// </summary>
+    public bool Gates => Loaded && Runs.Count > 0;
     #endregion
 }
 

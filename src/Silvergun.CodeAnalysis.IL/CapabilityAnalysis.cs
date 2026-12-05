@@ -98,12 +98,13 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
             var findings = new List<ApiCallFinding>();
             var skipped = new List<string>();
             var analyzed = 0;
-            var (own, ownCut) = OwnTypes();
+            var fields = new StaticFieldScan();
+            var (own, ownCut) = OwnTypes(fields);
             var calls = new OwnCalls(own);
 
             foreach (var method in assembly.Methods)
             {
-                if (ScanMethod(method, calls) is not { } result)
+                if (ScanMethod(method, calls, fields) is not { } result)
                     continue;
 
                 if (result.Skip is not null)
@@ -150,6 +151,10 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
                 UnreadMethods = calls.Unread,
                 // Unknown when any read failed: then a virtual call may land on any method of its name.
                 VirtualMethods = ownCut ? null : calls.VirtualMethods(),
+                StaticFields = fields.Values(ordered.Any(f => f.Capability is Capability.ReflectionInvocation or Capability.DynamicCodeLoading or Capability.UnsafeMemory)),
+                Guards = fields.Guards,
+                GuardsCut = fields.GuardsCut,
+                BusyInitializers = fields.BusyInitializers,
             };
 
             return Result.Success(report);
@@ -166,7 +171,7 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
     // deriving the caller name, or enumerating the operations throws (a crafted or corrupt body) — never
     // fatally. Per-operation matching is per-op try/catch, so one throwing call site is dropped individually
     // while its siblings' findings are kept and the method still counts as analyzed (ADR 0005).
-    private (IReadOnlyList<ApiCallFinding> Findings, string? Skip)? ScanMethod(IMethodDefinition method, OwnCalls calls)
+    private (IReadOnlyList<ApiCallFinding> Findings, string? Skip)? ScanMethod(IMethodDefinition method, OwnCalls calls, StaticFieldScan fields)
     {
         // Guarded body read first, before any name read: a bodyless candidate must drop out before a failure to
         // read its NAME could turn it into a spurious skip, which would inflate MethodsTotal over the old filter.
@@ -193,11 +198,14 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
             if (read.Body is null)
             {
                 calls.Unreadable(caller);
+                fields.Incomplete();
                 return Skip(qualifier, "scan threw: " + read.Error);
             }
 
             calls.Define(caller);
-            var findings = read.Body.Operations
+            IOperation[] ops = [.. read.Body.Operations];
+            fields.Method(caller, ops, read.Body.OperationExceptionInformation.Any());
+            var findings = ops
                 .SelectMany(op =>
                 {
                     calls.Add(caller, op);
@@ -211,6 +219,7 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
         {
             if (caller is not null)
                 calls.Unreadable(caller);
+            fields.Incomplete();
             return Skip(qualifier, "scan threw: " + ex.Message);
         }
     }
@@ -368,8 +377,9 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
 
     // Every type the module defines, by key, with the names of its virtual methods and the keys of its base types (task S7
     // review round 2, C2): what a construction can have the runtime or the BCL call. Flags and names only, never a signature;
-    // one unreadable type costs its own facts. A module whose types cannot be listed gives none, and says so.
-    private (Dictionary<string, OwnType> Types, bool Cut) OwnTypes()
+    // one unreadable type costs its own facts. A module whose types cannot be listed gives none, and says so. Each type's static
+    // fields are declared to `fields` on the way (task S8).
+    private (Dictionary<string, OwnType> Types, bool Cut) OwnTypes(StaticFieldScan fields)
     {
         try
         {
@@ -380,6 +390,7 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
             foreach (var t in assembly.Module.GetAllTypes())
             {
                 var key = OwnMethod.TypeKey(AssemblyAnalyzer.TypeName(t));
+                fields.Declare(t);
                 if (!types.TryGetValue(key, out var own))
                     types[key] = own = new OwnType(key, [], []);
                 try
@@ -412,12 +423,16 @@ public sealed class CapabilityAnalysis(AssemblyAnalyzer assembly)
                     }
             }
             if (failed)
+            {
                 Runtime.Warn("Some of the module's types or methods could not be read for the own-call scan; entry-point walks are marked cut.");
+                fields.Incomplete();
+            }
             return (types, failed);
         }
         catch (Exception ex)
         {
             Runtime.Warn("Could not list the module's types for the own-call scan: {0}", ex.Message);
+            fields.Incomplete();
             return ([], true);
         }
     }

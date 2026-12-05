@@ -62,7 +62,8 @@ public static class SilvergunMcpServer
             .WithTools<ServerTools>()
             .WithTools<JobTools>()
             .WithTools<DrillTools>()
-            .WithResources<GuideResource>();
+            .WithResources<GuideResource>()
+            .WithPrompts<ReviewPrompt>();
         // Registered after the MCP server, so it stops first: when stdin closes, every job is cancelled and its tree killed (D4a).
         builder.Services.AddHostedService(_ => new JobShutdownService(jobs));
 
@@ -89,9 +90,12 @@ public static class SilvergunMcpServer
         + "To follow a finding into code: its callerTokens name the method; disassemble lists its IL, list_members lists an "
         + "assembly's methods, and search_strings finds string constants with the method that loads each.\n"
         + "get_build_integration shows what the package's .targets and .props files do in a consumer's build.\n"
+        + "Report a chain (what triggers code, and what that code reaches) as one finding, with the evidence for each link. "
+        + "Reached means reachable, not executed: check the guards.\n"
         + "With network access, analyze_package also takes a nuget.org id and version, and get_intel gives the source project's "
         + "health, a squat check and the vulnerability check's status.\n"
-        + "Read the resource " + GuideResource.Uri + " before investigating a package.";
+        + "Read the resource " + GuideResource.Uri + " before investigating a package. The prompt " + ReviewPrompt.Name
+        + " gives the whole review workflow.";
 
     private const string SdkLogCategory = "ModelContextProtocol";
     #endregion

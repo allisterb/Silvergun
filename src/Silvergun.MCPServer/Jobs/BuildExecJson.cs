@@ -17,10 +17,12 @@ public static class BuildExecJson
 {
     #region Methods
     /// <summary>
-    /// One file the <c>Exec</c> runs, under its served <paramref name="path"/>: up to <paramref name="calls"/> reached calls,
-    /// each name at most <paramref name="nameChars"/>. <paramref name="reduce"/> strips host paths from a skip reason.
+    /// One file the <c>Exec</c> runs, under its served <paramref name="path"/>: up to <paramref name="calls"/> reached calls
+    /// and <paramref name="guards"/> guards (task S8), each name at most <paramref name="nameChars"/>. <paramref name="reduce"/>
+    /// strips host paths from a skip reason.
     /// </summary>
-    public static JsonObject Run(BuildExecRun run, JsonObject path, Func<string?, string?> reduce, int calls = MaxCalls, int nameChars = NameChars)
+    public static JsonObject Run(BuildExecRun run, JsonObject path, Func<string?, string?> reduce, int calls = MaxCalls, int nameChars = NameChars,
+        int guards = MaxGuards, bool compactGuards = false)
     {
         var result = new JsonObject { ["assembly"] = path, ["status"] = Name(run.Status) };
         if (run.Assembly is { } a)
@@ -59,6 +61,13 @@ public static class BuildExecJson
                     ["api"] = U(f.CalledApi, nameChars),
                 })]);
             result["callsTotal"] = reach.Findings.Count;
+            // Reached is not executed: what decides whether the entry point goes on (task S8).
+            if (reach.Guards.Count > 0)
+                result["guards"] = new JsonArray([.. reach.Guards.Take(guards).Select(g => (JsonNode)Guard(g, nameChars, compactGuards))]);
+            result["guardsTotal"] = reach.Guards.Count;
+            // The scan's own cap, apart from guardsCut (the row was too long to list them).
+            if (reach.GuardsCut)
+                result["guardsIncomplete"] = true;
         }
         result["capabilitiesInAssembly"] = Counts(report.Findings);
         return result;
@@ -71,19 +80,21 @@ public static class BuildExecJson
     /// </summary>
     public static JsonObject Highlight(BuildExecLink link, string fileName, Func<string?, string?> reduce)
     {
-        foreach (var (calls, nameChars) in highlightDetail)
+        foreach (var (calls, nameChars, guards) in highlightDetail)
         {
-            var item = Highlight(link, fileName, reduce, calls, nameChars);
-            if (item.ToJsonString(JobProtocol.JsonOptions).Length <= MaxHighlightChars || nameChars == highlightDetail[^1].NameChars)
+            var item = Highlight(link, fileName, reduce, calls, nameChars, guards);
+            if (item.ToJsonString(JobProtocol.JsonOptions).Length <= MaxHighlightChars || (calls, nameChars, guards) == highlightDetail[^1])
                 return item;
         }
         throw new InvalidOperationException("unreachable");
     }
 
-    private static JsonObject Highlight(BuildExecLink link, string fileName, Func<string?, string?> reduce, int calls, int nameChars) => new()
+    private static JsonObject Highlight(BuildExecLink link, string fileName, Func<string?, string?> reduce, int calls, int nameChars, int guards) => new()
     {
         ["file"] = U(fileName, Math.Min(PathChars, nameChars)),
         ["line"] = link.Exec.Line,
+        // The strict gate's buildExec reason (task S8).
+        ["gates"] = link.Gates,
         ["target"] = link.Exec.Target is { } target ? U(target, nameChars) : null,
         ["when"] = link.Target is { } t ? new JsonObject
         {
@@ -91,7 +102,7 @@ public static class BuildExecJson
             ["afterTargets"] = t.AfterTargets is { } af ? U(af, nameChars) : null,
         } : null,
         ["runs"] = new JsonArray([.. Shown(link, MaxRuns)
-            .Select(r => (JsonNode)Run(r, U(r.RelativePath ?? "<unlisted>", Math.Min(PathChars, nameChars)), reduce, calls, nameChars))]),
+            .Select(r => (JsonNode)Run(r, U(r.RelativePath ?? "<unlisted>", Math.Min(PathChars, nameChars)), reduce, calls, nameChars, guards, compactGuards: nameChars <= CompactNameChars))]),
         ["runsTotal"] = link.Runs.Count,
     };
 
@@ -126,7 +137,7 @@ public static class BuildExecJson
     }
 
     /// <summary>
-    /// <paramref name="row"/> with each run cut to its counts (no <c>calls</c>, no assembly-wide counts): the fallback for an
+    /// <paramref name="row"/> with each run cut to its counts (no <c>calls</c> or <c>guards</c>, no assembly-wide counts): the fallback for an
     /// <c>exec</c> row too big to write whole, so no package can drop its own row with long names (review C3).
     /// </summary>
     public static JsonObject Brief(JsonObject row)
@@ -137,8 +148,35 @@ public static class BuildExecJson
                 run.Remove("calls");
                 run.Remove("capabilitiesInAssembly");
                 run["callsCut"] = true;
+                // guardsTotal stays: get_summary's highlight shows the guards themselves.
+                if (run.Remove("guards"))
+                    run["guardsCut"] = true;
             }
         return row;
+    }
+
+    // Compact: the field, its value and what it means as shipped only, for a highlight's lowest levels.
+    private static JsonObject Guard(ReachGuard g, int nameChars, bool compact)
+    {
+        var value = g.Value ?? new StaticFieldValue(FieldValueBasis.Unread);
+        var guard = new JsonObject
+        {
+            ["method"] = U(g.Guard.Method.Type + "." + g.Guard.Method.Method, nameChars),
+            ["field"] = U(g.Guard.Field.Type + "." + g.Guard.Field.Name, nameChars),
+            ["valueKnown"] = value.Known,
+            ["value"] = !value.Known ? null : value.IsString ? U(value.Value!, nameChars) : value.Value,
+            ["basis"] = Name(value.Basis),
+            ["returnsWhen"] = g.Guard.ReturnsWhenTrue is { } whenTrue ? (whenTrue ? "true" : "false") : null,
+            // False: code can run before the guard is read (in its method, or a type initializer), so asShipped is null.
+            ["nothingBefore"] = g.Settles,
+            ["asShipped"] = g.ReturnsAsShipped is { } returns ? (returns ? "returns" : "continues") : null,
+        };
+        if (value.UnlessReflection)
+            guard["unlessReflection"] = true;
+        if (compact)
+            foreach (var key in compactDropped)
+                guard.Remove(key);
+        return guard;
     }
 
     private static JsonObject Counts(IEnumerable<ApiCallFinding> findings) =>
@@ -157,6 +195,11 @@ public static class BuildExecJson
     public const int MaxHighlightChars = 2_000;
 
     private const int MaxCalls = 8;
+    private const int MaxGuards = 4;
+    // At or below this many name chars, a highlight's guards are compact.
+    private const int CompactNameChars = 24;
+    // valueKnown stays: without it an unknown value (null) and a known null ("null") differ only by quotes (round 2, W-B).
+    private static readonly string[] compactDropped = ["basis", "returnsWhen"];
     private const int MaxRuns = 2;
     private const int ShortChars = 120;
     private const int NameChars = 256;
@@ -166,8 +209,10 @@ public static class BuildExecJson
     private const int KindWeight = 100;
     private const int UnseenWeight = 10 * KindWeight;
 
-    // From full detail down to the bare chain: the sinks come first, so even the last keeps the most telling calls.
-    private static readonly (int Calls, int NameChars)[] highlightDetail = [(MaxCalls, NameChars), (4, 120), (3, 48), (2, 24)];
+    // From full detail down to the bare chain: the sinks come first, so even the last keeps the most telling calls, and the
+    // entry point's own guard comes first, so even the last keeps it (task S8).
+    private static readonly (int Calls, int NameChars, int Guards)[] highlightDetail =
+        [(MaxCalls, NameChars, MaxGuards), (4, 120, 4), (3, 48, 2), (2, 24, 2), (2, 24, 1), (1, 24, 1), (1, 16, 1)];
 
     private static readonly Capability[] sinks =
         [Capability.ProcessExecution, Capability.Network, Capability.FileSystem, Capability.Registry, Capability.DynamicCodeLoading, Capability.NativeInterop, Capability.EnvironmentProbe];

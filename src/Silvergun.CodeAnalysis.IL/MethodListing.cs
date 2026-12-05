@@ -25,8 +25,9 @@ public sealed record MethodListingPage(bool Found, string? Type, string? Name, s
 /// <summary>
 /// Lists one method's CIL from CCI's operations (MCP task S3, <c>disassemble</c>): a header, one line per instruction from an
 /// IL offset, and the exception handlers once the listing reaches the end. Member and type operands carry their own metadata
-/// token when they have one. CCI's array pseudo-instructions are shown as the calls they replace. Every operand is read under
-/// its own guard; never throws.
+/// token when they have one. CCI's array pseudo-instructions are shown as the calls they replace. A load, store or address
+/// of one of the assembly's own static fields carries the field's value when the IL fixes it (task S8,
+/// <see cref="StaticFieldScan"/>). Every operand is read under its own guard; never throws.
 /// </summary>
 public static class MethodListing
 {
@@ -65,6 +66,14 @@ public static class MethodListing
             text.Append(CultureInfo.InvariantCulture, $"  // {locals.Length - MaxLocals} more locals\n");
 
         context.Locals = locals;
+        // The whole assembly is scanned for the fields' writes, only when the method uses a static field.
+        if (Guard(() => body.Operations.Any(op => op.OperationCode is OperationCode.Ldsfld or OperationCode.Stsfld or OperationCode.Ldsflda)))
+        {
+            context.Fields = Guard(() => StaticFieldScan.Of(assembly)?.Values(reflection: false));
+            // The listing stands without the notes; it says they are missing, so no note is never read as "not readonly".
+            if (context.Fields is null)
+                text.Append("// static field values not shown: the assembly is too large to scan in time\n");
+        }
         // The last lines (a note, a count) always fit in what the instructions and handlers leave.
         var limit = maxChars - NoteChars;
         var (instructions, shown, handlersNotShown) = (0, 0, 0);
@@ -136,8 +145,35 @@ public static class MethodListing
             OperationCode.Array_Addr => ("call", ArrayMethod(op.Value, "Address", context)),
             var code => (code.ToString().ToLowerInvariant().Replace('_', '.'), Operand(op, context)),
         };
-        return operand.Length == 0 ? $"IL_{op.Offset:x4}: {opcode}" : $"IL_{op.Offset:x4}: {opcode} {operand}";
+        var line = operand.Length == 0 ? $"IL_{op.Offset:x4}: {opcode}" : $"IL_{op.Offset:x4}: {opcode} {operand}";
+        return FieldNote(op, context) is { } note ? $"{line}  // {note}" : line;
     }
+
+    // "value: false (readonly, never written)" for an own static field whose value the IL fixes, why it does not for a
+    // readonly one, and nothing for a field that is not readonly or not the assembly's own.
+    private static string? FieldNote(IOperation op, Context context)
+    {
+        if (context.Fields is not { } fields || op.OperationCode is not (OperationCode.Ldsfld or OperationCode.Stsfld or OperationCode.Ldsflda)
+            || op.Value is not IFieldReference reference || !StaticFieldScan.IsOwn(reference) || !fields.TryGetValue(OwnField.Of(reference), out var value))
+            return null;
+        if (value.Known)
+            return $"value: {(value.IsString ? $"\"{context.Show(value.Value, StringChars)}\"" : value.Value)} ({Basis(value.Basis)})";
+        return value.Basis == FieldValueBasis.NotReadonly ? null : $"value: not fixed ({Basis(value.Basis)})";
+    }
+
+    private static string Basis(FieldValueBasis basis) => basis switch
+    {
+        FieldValueBasis.NeverWritten => "readonly, never written",
+        FieldValueBasis.ConstantInTypeInitializer => "readonly, set only in its type initializer",
+        FieldValueBasis.Written => "written outside its type initializer",
+        FieldValueBasis.NotConstant => "not one constant",
+        FieldValueBasis.AddressTaken => "its address is taken",
+        FieldValueBasis.Unread => "some of the assembly's code could not be read",
+        FieldValueBasis.TooManyWrites => "too many writes to follow",
+        FieldValueBasis.Ambiguous => "another field or type shares its name",
+        FieldValueBasis.MappedData => "its initial value is data in the file",
+        _ => "not readonly",
+    };
 
     private static string Operand(IOperation op, Context context) => op.Value switch
     {
@@ -201,6 +237,9 @@ public static class MethodListing
     private sealed class Context(Func<string, int, string> display)
     {
         public ILocalDefinition[] Locals { get; set; } = [];
+
+        // The assembly's own static fields' values, or null when the method uses none or the scan did not run.
+        public IReadOnlyDictionary<OwnField, StaticFieldValue>? Fields { get; set; }
 
         public string Show(string? text, int max = NameChars) => display(text ?? CanonicalName.UnknownPart, max);
     }

@@ -103,6 +103,22 @@ public sealed record CapabilityReport(
     /// <summary>Own methods flagged virtual: the only ones a virtual call can land on (task S7). Null: not recorded, so any.</summary>
     [JsonIgnore]
     public IReadOnlySet<OwnMethod>? VirtualMethods { get; init; }
+
+    /// <summary>Each own static field that is not a literal, with its value as the IL fixes it or why it does not (task S8).</summary>
+    [JsonIgnore]
+    public IReadOnlyDictionary<OwnField, StaticFieldValue> StaticFields { get; init; } = new Dictionary<OwnField, StaticFieldValue>();
+
+    /// <summary>The branches on own static fields, at most <see cref="StaticFieldScan.MaxGuards"/> (task S8).</summary>
+    [JsonIgnore]
+    public IReadOnlyList<FieldGuard> Guards { get; init; } = [];
+
+    /// <summary>More guards existed than <see cref="Guards"/> holds.</summary>
+    [JsonIgnore]
+    public bool GuardsCut { get; init; }
+
+    /// <summary>The own type keys whose initializer runs code (<see cref="StaticFieldScan.BusyInitializers"/>, task S8).</summary>
+    [JsonIgnore]
+    public IReadOnlySet<string> BusyInitializers { get; init; } = new HashSet<string>();
     #endregion
 
     #region Methods

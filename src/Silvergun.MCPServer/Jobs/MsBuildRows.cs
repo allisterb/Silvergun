@@ -31,7 +31,7 @@ public static class MsBuildRows
     {
         try
         {
-            var integration = MsBuildAnalysis.Analyze(report.Package.Id, contentRoot, report.Scripts, packageFiles);
+            var integration = MsBuildAnalysis.Analyze(report.Package.Id, contentRoot, report.Scripts, packageFiles, packageVersion: report.Package.Version);
             return new(integration, BuildExecLinks.Of(integration, report), null);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -92,6 +92,7 @@ public static class MsBuildRows
             ["unknownDestinationWrites"] = t.UnknownDestinationWrites,
             ["packageFileExecs"] = t.PackageFileExecs,
             ["execsRunningPackageCode"] = outcome.Links.Count,
+            ["gatingExecs"] = outcome.Links.Count(l => l.Gates),
             ["inlineTasks"] = t.InlineTasks,
             ["loaded"] = new JsonObject
             {
@@ -142,6 +143,8 @@ public static class MsBuildRows
         {
             var row = Row("exec", e.Line);
             Optional(row, "target", e.Target);
+            // A tool task: its command is Silvergun's text naming the program, not the file's (S8 review round 5, S1).
+            Optional(row, "task", e.Task);
             row["command"] = U(e.Command, CommandChars);
             Optional(row, "program", e.Program);
             Optional(row, "continueOnError", e.ContinueOnError);
@@ -157,6 +160,8 @@ public static class MsBuildRows
             {
                 row["runs"] = new JsonArray([.. BuildExecJson.Shown(link, MaxList).Select(r => (JsonNode)BuildExecJson.Run(r, served(r.FullPath), reduce))]);
                 row["runsTotal"] = link.Runs.Count;
+                // The strict gate's buildExec reason (task S8): loaded, and it runs a package file.
+                row["gates"] = link.Gates;
             }
             yield return row;
         }
@@ -213,6 +218,11 @@ public static class MsBuildRows
         {
             var row = Row("import", i.Line);
             row["project"] = U(i.Project, ValueChars);
+            // The SDK imports it through this property's value (S8 review round 5, C3).
+            Optional(row, "viaProperty", i.ViaProperty);
+            // An MSBuild task builds it (review round 16, C1).
+            if (i.ViaTask)
+                row["viaTask"] = true;
             Optional(row, "sdk", i.Sdk);
             Conditions(row, i.Conditions);
             row["resolved"] = new JsonArray([.. i.Resolved.Take(MaxList).Select(r => (JsonNode)U(r.Display, ValueChars))]);

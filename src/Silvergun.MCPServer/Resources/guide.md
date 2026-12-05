@@ -75,6 +75,11 @@ A method is named by its metadata token, such as `0x06000012`. Tokens join findi
 2. **Read the method.** `disassemble` with the assembly and the token lists its CIL.
    - A call into the package shows the callee's token, such as `call [0x06000034] Ns.Type.Method(...)`. A `0x06…` token
      can be disassembled in turn. Other tokens name references outside the method table.
+   - A load or store of one of the assembly's own static fields ends with its value when the IL fixes it, such as
+     `// value: false (readonly, never written)`, or why it does not, such as `// value: not fixed (written outside its
+     type initializer)`. A field that is not readonly has no note. The note does not say whether the assembly uses
+     reflection, which can change a readonly static, and code in another assembly of the package can write a public
+     one. A listing of a very large assembly says when the notes were not computed.
    - A long method comes in pages: pass `next` back as `offset`.
 3. **Look around it.** `list_members` lists an assembly's methods with their tokens, flags and finding counts.
    `typePattern` narrows the list to one type.
@@ -109,6 +114,70 @@ loads.
     method's body could not be read (`unread` counts them). Calls into other assemblies, reflection and delegates are
     not followed. `status: notAnalyzed` or `native` means the code was not read, and `reason` says why. `callsCut: true`
     means the row was too long to list the calls; the counts still hold.
+  - Reached means reachable, not executed. `guards` (at most 4; `guardsTotal` counts them) are the branches on the
+    assembly's own static fields in `Main`, its type's initializer and the module initializer, and in the methods
+    those call directly.
+    Each gives the `field`, its `value` when the IL fixes it (`valueKnown`, and `basis`: `neverWritten` for a readonly
+    field never written, `constantInTypeInitializer`, or why it is not fixed), `returnsWhen` (the field's truth value on
+    which the method returns at once) and `asShipped`: `returns` or `continues` with the value as shipped.
+    `nothingBefore: false` means code can run before the guard is read (earlier in its method, or in its method's or its
+    field's type initializer), so `asShipped` is null: read the IL. `asShipped` speaks for that one method; the other
+    starting methods (the initializers) run regardless. Conditions deeper down are not listed. A known value can still
+    change: by reflection (`unlessReflection: true` means the assembly uses it), or in the package's next version.
+    `guardsIncomplete: true` means the assembly had more guards than Silvergun keeps.
+  - `gates: true` on an `exec` row, or on a summary highlight, means the build step adds `buildExec` to the strict gate's
+    reasons: its file is loaded, and it runs a file of the package. Any file gates: an assembly, whatever it reaches, a
+    script or native code. A package file the command only names counts as run, since a wrapper (`cmd /c`,
+    `powershell -File`, `node`) runs what it names. Package code run at build time is the finding; what the run reaches says how much it can
+    do. A guard does not lift it. `totals.gatingExecs` counts them. The CLI's `scan-package` does not apply this reason
+    yet. A tool task given a `ToolPath`, `ToolExe` or environment (Csc, Vbc, …), as attributes or as `CscToolPath`- or
+    `CscEnvironment`-style properties, is an `exec` row with `task` set; its `command` is Silvergun's text naming the
+    program, not the file's. An `Exec` row's `command` is always the package's own; a `ToolPath`/`ToolExe` on it shows
+    as its `program`. Paths in `EnvironmentVariables` values are read like the command's. An `import`
+    row with `viaProperty` is a property read as an import: one the SDK imports (`CustomAfterMicrosoftCommonTargets`,
+    `CSharpDesignTimeTargetsPath`, …), or one whose value names a package `.props`/`.targets`. An `MSBuild` task's
+    `Properties` entries count too. A file an import reaches is read whatever its name (`.xml`, `.tasks`).
+    Calls into the package's other assemblies are not followed. When the MSBuild pass did not read every build
+    file whole, a loaded `Exec` has a command Silvergun could not resolve and runs no package file it saw, or a loaded
+    import has a path it could not resolve, the gate is incomplete and a caveat says why. So is every other loaded
+    `Exec` (or tool task read as one) that runs no package file, whatever it runs: `git status`, a system tool, a file
+    the build wrote, a path from a variable. Silvergun vouches for none of them, so a package's own build step that runs
+    a system tool reads incomplete, not clean; read its `command`. An `MSBuild` task's `Projects` load like an import
+    (`viaTask`): a package project it builds runs its `Exec`s. An import of anything but the package's own folder or a
+    system folder named through `$(windir)`, `$(ProgramFiles)`, the .NET SDK or MSBuild (not an absolute path, and not
+    the Windows folders any user can write to, such as `Windows\Temp`) counts as unresolved, as does one under a place
+    the package's build files copy, move, unzip, download, write, compile, transform or redirect output to, and one of a
+    versioned SDK (`Sdk="Evil.Sdk/1.0.0"`, which the resolver fetches from a feed) or an SDK import whose `Project` is
+    rooted or climbs out (each `;` entry on its own). A `ProjectReference` the package adds, or an item the SDK builds
+    from it or for inner builds (`_MSBuildProjectReferenceExistent`, `_InnerBuildProjects`, …), however the package sets
+    it, loads like an `MSBuild` task's `Projects`; so does any package `.props`, `.targets` or `*proj` file an item of
+    the package names (not a project file with another extension), and, when a build task builds an item Silvergun
+    takes for the consumer's, any file in `contentFiles/`, `content/`, `runtimes/` or `lib/` that is an MSBuild project,
+    since NuGet makes items of those. A built project is the consumer's only when it is the calling project itself
+    (`$(MSBuildProjectFullPath)`, `$(MSBuildProjectFile)`) or an exact reference to an item the package neither
+    defines nor sets (`@(ProjectReference)`, or `->'%(FullPath)'`); any other path, a transform's included, is judged
+    on where it points. The package's own folder is recognised under any name (`packages/id/1.0.0/`, packages.config's
+    `packages/Id.1.0.0/`, a CI runner's absolute path), and a package file named by another spelling (`db.props.`,
+    `db.props::$DATA`, `tools.\db.props`) is read as Windows opens it. A write into a packages folder
+    or the user's home, or to a path naming one or this package, also makes the package's own imports and auto-imported
+    files count as unresolved, and so does each write to a place a later build imports by itself (`Directory.Build.*`,
+    `ImportBefore`/`ImportAfter`, a `.user` file, a `.props`/`.targets` under obj/, the SDK) or to any place Silvergun
+    can name outside bin/, obj/ and the package, even with a file name it cannot resolve. A write with no folder it can
+    name does not count. Setting `windir`, `SystemRoot` or another variable a system path is anchored by counts as
+    unresolved. The rule assumes the build is not elevated: an administrator or root build can write to system folders.
+    A command that changes directory (`cd`, `pushd`, `start /D`) or sets `PATH` (`PATH=`, `path`,
+    `$env:PATH`, `EnvironmentVariables`) counts as unresolved. Every relative word of a command is looked up under its
+    `WorkingDirectory`, and a program named without an extension also as each `PATHEXT` one.
+  - What the gate cannot see, by reading MSBuild statically: code an interpreter builds the name of at run time
+    (`powershell -Command`, `$env:Path+=` in a script), SDK properties outside Silvergun's list that choose an import
+    directory or a program (`RoslynTargetsPath`, `MSBuildUserExtensionsPath`, …) or a value split so no `.targets` is
+    visible, paths relative to the consumer's project (including an `MSBuild` task's relative `Properties`), a
+    `UsingTask`'s code, analyzers the compiler loads from `analyzers/`, .NET Framework MSBuild tasks that load or run
+    code by other parameters (`XslTransformation`'s `XslCompiledDllPath`, `SdkToolsPath`, `AspNetCompiler`), a build
+    run elevated or as root, which can write to system folders, and what a later build or restore picks up from a file
+    the package writes (`before.`/`after.<solution>.targets`, `global.json`, `NuGet.Config`, a project or package
+    reference written into a file): the write is counted when Silvergun can name its folder, not what follows from it. A clean gate is not proof that no package code runs at
+    build time; read the `exec`, `import` and `usingTask` rows.
   - Runs are listed heaviest first: code Silvergun did not fully see, then the most kinds of sink reached. `runsTotal`
     counts them all.
   - `get_summary` lists the loaded ones as `highlights.buildExecs`. Each is one fact: this build step runs this code,
@@ -152,8 +221,22 @@ an id and version, refuse with `NotPermitted`.
 - `refusals` lists hosts that answered 429, 403 or a bot challenge. Silvergun then sent them nothing more, so the parts
   that needed them read `refused`.
 
+## Reporting
+
+The prompt `review_package` gives the whole workflow. These rules make a report a developer can act on:
+
+- When one thing causes another (a build step runs a program, a constructor starts a process, a method downloads a
+  file and runs it, a module initializer runs code when the assembly loads), report the chain as one finding: the
+  trigger, what it reaches, and the evidence for each link, in that finding's title or evidence. Separate findings for
+  the parts may follow.
+- Every finding says where it came from: the tool, and the location (file and line, or type, method and token).
+- Say what you could not establish, and why.
+- Dormant or disabled code is still a finding. Say that it is disabled as shipped, and what would turn it on.
+
 ## Traps
 
+- Reached is not executed. A capability reached from an entry point runs only if the conditions on the way let it:
+  check `guards` and the IL.
 - A list is complete only when all three hold:
   - `truncated` is false;
   - `listTruncated` is absent (Silvergun stopped listing rows at its own cap);
@@ -168,6 +251,8 @@ an id and version, refuse with `NotPermitted`.
   Such an assembly was read but holds no method bodies, as a reference assembly or a type-forwarding facade does.
 - An assembly with `native: true` is native code in an assembly's place. It was not read as IL, which is expected for
   native code. The `native` findings kind describes it.
+- `strictReasons` names what gates strict mode: `yaraFindings`, `vulnerabilities`, `gatingIndicators`, and `buildExec`
+  (see Build integration). Each is Silvergun's own deterministic finding.
 - The summary's `gate` gives each exit code a reason: `findings` (2: a gating finding, under `--strict` only),
   `incomplete` (3: some pass did not complete; the `caveats` say which) or `clean` (0). A default-mode 0 while strict
   mode is not 0 is `notGated`: default mode does not gate those findings, so it is not clean.

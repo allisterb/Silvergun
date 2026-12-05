@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The static-field and guard fixture for task S8 (docs/agent/tasks/mcp-s8-review-guidance.md §3, §5): an Exe whose Main
+         returns at once unless a `static readonly false` field is true, beside fields whose values the IL does and does not
+         fix, and guards one and two calls from Main. Ground truth lives in StaticFieldFixtureTests. Release-shaped (Optimize
+         on): a guard's IL shape (ldsfld then brtrue/brfalse, no local) is the one a package ships.
+
+         It is NEVER run and never loaded by a test host: the tests locate its dll by path and read it as metadata, and the
+         MCP tests pack it into a .nupkg that a job only analyzes. No nesting deeper than one level, no PackageReference. -->
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Optimize>true</Optimize>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+</Project>
