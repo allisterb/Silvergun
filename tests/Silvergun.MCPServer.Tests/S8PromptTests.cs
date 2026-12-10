@@ -117,7 +117,7 @@ public sealed class S8PromptTests
     [InlineData("Reporting")]
     [InlineData("Traps")]
     [InlineData("report the chain as one finding")]
-    [InlineData("the trigger, what it reaches, and the evidence for each link")]
+    [InlineData("the trigger, the action it ends in, and the evidence for each link")]
     [InlineData("where it came from")]
     [InlineData("Say what you could not establish")]
     [InlineData("Reached means reachable in the call graph, not executed")]
@@ -141,6 +141,11 @@ public sealed class S8PromptTests
     [InlineData("benign")]
     [InlineData("unclear")]
     [InlineData("verdict:")]
+    // Task S10: the trial-corpus fixtures and the command a fixture runs.
+    [InlineData("certutil")]
+    [InlineData("Brindlecove")]
+    [InlineData("Quillmark")]
+    [InlineData("Tidewater")]
     public void Body_HasNoFixtureOrVerdictWording(string text) => Assert.DoesNotContain(text, ReviewPrompt.Body, StringComparison.OrdinalIgnoreCase);
     #endregion
 

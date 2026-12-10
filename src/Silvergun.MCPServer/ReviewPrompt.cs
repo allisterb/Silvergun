@@ -7,7 +7,7 @@ using System.Linq;
 using ModelContextProtocol.Server;
 
 /// <summary>
-/// The <c>review_package</c> prompt (task S8): how to review a package with this server, how to report a chain, and the
+/// The <c>review_package</c> prompt (tasks S8, S10): how to review a package with this server, how to report a chain, and the
 /// traps. The same text is printed by <c>silvergun mcp-prompt review_package</c> for agents without MCP prompts. It holds
 /// no verdict rule: the verdict scale is the user's.
 /// </summary>
@@ -65,10 +65,27 @@ public sealed class ReviewPrompt
         + "constructor, a type or module initializer, a build step, or a host. A deep job (analyze_package with depth deep) "
         + "and get_reachability answer that.\n"
         + "\n"
+        + "Method\n"
+        + "- For each chain you suspect, keep a ledger with four slots and fill each from a tool result you can cite, or mark "
+        + "it unknown: trigger (what starts it), link (how the trigger reaches the code), action (the final operation on "
+        + "files, processes, the network, the registry, or code loading, with the values it is given: the path, command, "
+        + "URL or data, as the IL computes them), and condition (what decides whether it runs as shipped).\n"
+        + "- A chain ends at its action, not at the method the trigger enters. \"X runs a method\" or \"X calls a helper\" "
+        + "is a link; the chain goes on to what that method or helper does.\n"
+        + "- In each finding's evidence, keep observation and interpretation apart: first what the tools returned, then "
+        + "what it means.\n"
+        + "- No result is not a negative result. A cut, unread or skipped analysis is unknown, not clean.\n"
+        + "- Unfamiliar is not malicious. For each finding, name one innocent explanation and say whether the tool results, "
+        + "not the package's own text, support it. An explanation they do not support changes nothing.\n"
+        + "- Before you write the report, check each chain finding against its ledger: its title names the trigger and the "
+        + "action (or says the action is unknown), and its evidence gives every slot with its source or says why it is "
+        + "unknown. Fix any that do not.\n"
+        + "\n"
         + "Reporting\n"
         + "- When one thing causes another (a build step runs a program, a constructor starts a process, a method downloads "
         + "a file and runs it, a module initializer runs code when the assembly loads), report the chain as one finding. "
-        + "Name the trigger, what it reaches, and the evidence for each link in that finding's title or evidence. You may "
+        + "Name the trigger, the action it ends in, and the evidence for each link in that finding's title or evidence. "
+        + "You may "
         + "also report the parts as separate findings.\n"
         + "- Every finding says where it came from: the tool, and the location (file and line, or type, method and token), "
         + "so a developer can check it.\n"
